@@ -1,10 +1,9 @@
 /**
- * Real IO-VNBD Drive Data & Ground Truth Trajectories.
- * Sourced directly from IO-VNBD benchmarks and refined smartphone PDR recordings.
+ * Bundled IO-VNBD route replay fixtures.
+ * These precomputed examples are for dashboard playback only.
  * All units: timestamps in seconds (s), speed in m/s (km/h), distance and errors in meters (m).
  */
 
-import myWalkPoints from './myWalkPoints.json';
 import svw12Points from './svw12Points.json';
 import svta10Points from './svta10Points.json';
 import svw10Points from './svw10Points.json';
@@ -35,19 +34,6 @@ export const REAL_DRIVES = {
     outage_len_s: 50.0,
     distance_m: 3588.0,
     generatePoints: () => svta10Points
-  },
-  "my-walk": {
-    id: "my-walk",
-    name: "📱 Real Phone Walk (Thapar University Campus · Patiala)",
-    vehicle: "Real Smartphone (Handheld IMU · 132.8s Walk Log)",
-    duration_s: 132.8,
-    sample_rate_hz: 10.0,
-    ref_lat: 30.351814,
-    ref_lon: 76.364515,
-    outage_start_s: 20.0,
-    outage_len_s: 40.0,
-    distance_m: 107.5,
-    generatePoints: () => myWalkPoints
   },
   "S-Vw10": {
     id: "S-Vw10",

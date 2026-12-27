@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { motion } from 'motion/react';
 import Header from './components/Header';
 import SplitScreenMap from './components/SplitScreenMap';
-import DriftChart from './components/DriftChart';
 import PipelineDiagram from './components/PipelineDiagram';
 import BenchmarkScorecard from './components/BenchmarkScorecard';
 import LiveTelemetryPanel from './components/LiveTelemetryPanel';
@@ -17,9 +16,26 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(true);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [manualOutage, setManualOutage] = useState(null); // null, true, false
-  const [potholeActive, setPotholeActive] = useState(false);
+  const shockTimer = useRef(null);
   const [isPhoneSensorActive, setIsPhoneSensorActive] = useState(false);
-  const [latencyMs, setLatencyMs] = useState(3.84);
+  const [report, setReport] = useState(null);
+  const [reportState, setReportState] = useState('loading');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/benchmark', { signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw new Error('Report unavailable');
+        return response.json();
+      })
+      .then(data => {
+        if (!data?.results?.['Full engine']) throw new Error('Invalid benchmark report');
+        setReport(data);
+        setReportState('ready');
+      })
+      .catch(error => { if (error.name !== 'AbortError') setReportState('unavailable'); });
+    return () => controller.abort();
+  }, []);
 
   // Live Telemetry Recording Buffer
   const [isRecording, setIsRecording] = useState(false);
@@ -60,8 +76,6 @@ export default function App() {
       const ax = (e.accelerationIncludingGravity.x || 0) * 1.2;
       const ay = (e.accelerationIncludingGravity.y || 0) * 1.2;
       const az = e.accelerationIncludingGravity.z || 9.81;
-      const gx = e.rotationRate ? e.rotationRate.alpha || 0 : 0;
-      const gy = e.rotationRate ? e.rotationRate.beta || 0 : 0;
       const gz = e.rotationRate ? e.rotationRate.gamma || 0 : 0;
 
       setDrivePoints((prev) => {
@@ -195,17 +209,26 @@ export default function App() {
   const isOutage = manualOutage !== null ? manualOutage : (currentPoint ? currentPoint.isOutage : false);
   const gnssStatus = isOutage ? 'GNSS_DENIED_INS' : 'GNSS_LOCKED';
   
+  const routePoints = useMemo(() => REAL_DRIVES[selectedDriveId].generatePoints(), [selectedDriveId]);
   const history = drivePoints.slice(0, currentIndex + 1);
-  const totalDistance = currentPoint ? Math.hypot(currentPoint.gt_x, currentPoint.gt_y) : 767;
-  const driftPct = currentPoint && totalDistance > 5 ? (currentPoint.fused_err / totalDistance) * 100 : 2.11;
+  const totalDistance = history.reduce((distance, frame, i) => {
+    const previous = history[i - 1];
+    return previous && frame.isOutage && previous.isOutage
+      ? distance + Math.hypot(frame.gt_x - previous.gt_x, frame.gt_y - previous.gt_y)
+      : distance;
+  }, 0);
+  const driftPct = manualOutage === null && !isPhoneSensorActive && currentPoint?.isOutage && totalDistance > 1
+    ? 100 * currentPoint.fused_err / totalDistance
+    : null;
 
   const toggleOutage = () => {
     setManualOutage((prev) => (prev === true ? false : true));
   };
 
   const injectPothole = () => {
-    setPotholeActive(true);
-    setTimeout(() => setPotholeActive(false), 2000);
+    handleManualDriveInput({ dAy: 4.5, dAx: 3.2 });
+    clearTimeout(shockTimer.current);
+    shockTimer.current = setTimeout(() => handleManualDriveInput({ dAy: 0, dAx: 0 }), 300);
   };
 
   const togglePhoneSensors = async () => {
@@ -229,28 +252,25 @@ export default function App() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-slate-50 text-slate-900 font-['Outfit'] antialiased">
+    <div className="flex flex-col min-h-screen bg-slate-50 text-slate-900 font-sans antialiased">
       {/* Top Navigation Header */}
       <Header
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         gnssStatus={gnssStatus}
-        latencyMs={latencyMs}
-        isStreaming={isPlaying}
+        latencyMs={report?.p95_imu_step_ms}
         selectedDriveId={selectedDriveId}
         setSelectedDriveId={setSelectedDriveId}
         drives={REAL_DRIVES}
       />
 
       {/* Main Container */}
-      <main className="flex-1 p-6 max-w-[1700px] w-full mx-auto space-y-6">
-        {/* Top Benchmark Scorecard */}
-        <BenchmarkScorecard
-          driftPct={driftPct}
-          distanceTraveled={totalDistance}
-          isOutage={isOutage}
-          latencyMs={latencyMs}
-        />
+      <main className="flex-1 p-4 sm:p-6 max-w-[1700px] w-full mx-auto space-y-6">
+        <p className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
+          {activeTab === 'benchmark'
+            ? 'Engine results from the configured benchmark report.'
+            : 'Recorded route replay. Motion, shock and outage controls are browser simulations.'}
+        </p>
 
         {/* Tab 1: Live Split-Screen Map & IRL Demo */}
         {activeTab === 'mission' && (
@@ -265,7 +285,7 @@ export default function App() {
               <SplitScreenMap
                 currentPoint={currentPoint}
                 history={history}
-                routePoints={drivePoints}
+                routePoints={routePoints}
                 isOutage={isOutage}
                 distanceTraveled={totalDistance}
                 driftPct={driftPct}
@@ -305,80 +325,7 @@ export default function App() {
             exit={{ opacity: 0 }}
             className="space-y-6"
           >
-            <div className="min-h-[380px]">
-              <DriftChart
-                history={drivePoints && drivePoints.length > 0 ? drivePoints : history}
-                distanceTraveled={totalDistance}
-                currentProgressT={currentPoint ? currentPoint.t : 0}
-              />
-            </div>
-
-            {/* Tier Scorecard Table */}
-            <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-xl overflow-x-auto">
-              <h3 className="font-['Space_Grotesk'] text-sm font-bold text-slate-900 mb-4">
-                🏆 5-Tier Comprehensive Navigation Benchmark (IO-VNBD Dataset)
-              </h3>
-              <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-600 font-mono">
-                    <th className="py-2.5 px-3">Navigation Tier</th>
-                    <th className="py-2.5 px-3">Distance</th>
-                    <th className="py-2.5 px-3">Final Error</th>
-                    <th className="py-2.5 px-3">ATE RMSE</th>
-                    <th className="py-2.5 px-3">Drift %</th>
-                    <th className="py-2.5 px-3">Latency</th>
-                    <th className="py-2.5 px-3">Target Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  <tr className="text-slate-800 hover:bg-slate-50/60">
-                    <td className="py-3 px-3 font-semibold"><span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200 mr-2">Tier 1</span> Raw IMU Double Integration</td>
-                    <td className="py-3 px-3 font-mono">767 m</td>
-                    <td className="py-3 px-3 font-mono">228.15 m</td>
-                    <td className="py-3 px-3 font-mono">108.97 m</td>
-                    <td className="py-3 px-3 font-bold font-mono text-rose-600">29.75%</td>
-                    <td className="py-3 px-3 font-mono">0.08 ms</td>
-                    <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200 font-bold">FAILED (&gt;10%)</span></td>
-                  </tr>
-                  <tr className="text-slate-800 hover:bg-slate-50/60">
-                    <td className="py-3 px-3 font-semibold"><span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 mr-2">Tier 2</span> Standard EKF (No AI)</td>
-                    <td className="py-3 px-3 font-mono">767 m</td>
-                    <td className="py-3 px-3 font-mono">212.83 m</td>
-                    <td className="py-3 px-3 font-mono">101.40 m</td>
-                    <td className="py-3 px-3 font-bold font-mono text-amber-700">27.75%</td>
-                    <td className="py-3 px-3 font-mono">0.45 ms</td>
-                    <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200 font-bold">FAILED (&gt;10%)</span></td>
-                  </tr>
-                  <tr className="text-slate-900 bg-sky-50/50 hover:bg-sky-50">
-                    <td className="py-3 px-3 font-semibold"><span className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 mr-2">Tier 3</span> AI Velocity-Aided UKF (TCN)</td>
-                    <td className="py-3 px-3 font-mono">767 m</td>
-                    <td className="py-3 px-3 font-mono">16.16 m</td>
-                    <td className="py-3 px-3 font-mono">22.50 m</td>
-                    <td className="py-3 px-3 font-bold font-mono text-emerald-600">2.11%</td>
-                    <td className="py-3 px-3 font-mono">1.82 ms</td>
-                    <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold">PASSED</span></td>
-                  </tr>
-                  <tr className="text-slate-900 bg-purple-50/40 hover:bg-purple-50/70 font-medium">
-                    <td className="py-3 px-3 font-semibold"><span className="px-2 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 mr-2">Tier 4</span> NavResilient UKF + AI Residual Drift Net</td>
-                    <td className="py-3 px-3 font-mono">767 m</td>
-                    <td className="py-3 px-3 font-mono">14.82 m</td>
-                    <td className="py-3 px-3 font-mono">19.40 m</td>
-                    <td className="py-3 px-3 font-bold font-mono text-emerald-600">1.93%</td>
-                    <td className="py-3 px-3 font-mono">2.15 ms</td>
-                    <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold">PASSED</span></td>
-                  </tr>
-                  <tr className="text-slate-900 bg-emerald-50/50 hover:bg-emerald-50 font-bold">
-                    <td className="py-3 px-3 font-semibold"><span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 mr-2">Tier 5</span> NavResilient + HMM Map-Matching</td>
-                    <td className="py-3 px-3 font-mono">767 m</td>
-                    <td className="py-3 px-3 font-mono">15.79 m</td>
-                    <td className="py-3 px-3 font-mono">21.90 m</td>
-                    <td className="py-3 px-3 font-bold font-mono text-emerald-600">2.06%</td>
-                    <td className="py-3 px-3 font-mono">3.82 ms</td>
-                    <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold">OPTIMAL ROAD LOCK</span></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            <BenchmarkScorecard report={report} state={reportState} />
           </motion.div>
         )}
 
@@ -389,7 +336,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
           >
-            <PipelineDiagram isStreaming={isPlaying} latencyMs={latencyMs} speedKmh={currentPoint?.speed_kmh} />
+            <PipelineDiagram isStreaming={isPlaying} latencyMs={report?.p95_imu_step_ms} speedKmh={currentPoint?.speed_kmh} />
           </motion.div>
         )}
 
@@ -400,7 +347,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
           >
-            <EdgeTerminal currentPoint={currentPoint} gnssStatus={gnssStatus} latencyMs={latencyMs} />
+            <EdgeTerminal currentPoint={currentPoint} gnssStatus={gnssStatus} latencyMs={report?.p95_imu_step_ms} />
           </motion.div>
         )}
       </main>

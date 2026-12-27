@@ -98,11 +98,11 @@ int main() {
       speed_kmh: currentPoint ? Number(currentPoint.speed_kmh.toFixed(1)) : 52.13,
       heading_deg: currentPoint ? Number(currentPoint.heading_deg.toFixed(1)) : 182.35,
       status: gnssStatus,
-      drift_pct: currentPoint ? Number(((currentPoint.fused_err / (currentPoint.gt_x + 1)) * 100).toFixed(2)) : 2.11,
+      drift_pct: null,
       pos_uncertainty_1sigma_m: 1.25,
       is_stationary: currentPoint?.speed_mps < 0.2,
       pothole_detected: !!currentPoint?.pothole,
-      engine_latency_ms: latencyMs
+      engine_latency_ms: null
     },
     null,
     2
@@ -116,7 +116,7 @@ int main() {
           <div className="flex items-center gap-2">
             <Terminal className="w-4 h-4 text-sky-400" />
             <span className="font-['Space_Grotesk'] text-xs font-bold text-slate-100 uppercase tracking-wider">
-              Live JSON Telemetry Stream (stdout / TCP)
+              Example Telemetry Packet
             </span>
           </div>
           <span className="flex items-center gap-1 text-[10px] font-mono text-emerald-400 font-bold bg-emerald-500/20 px-2 py-0.5 rounded border border-emerald-500/30">

@@ -52,15 +52,15 @@ export const OSM_THEMES = [
     url: 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
     subdomains: ['a', 'b', 'c'],
     maxZoom: 19,
-    attribution: '&copy; OpenStreetMap contributors',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   },
   {
     id: 'standard',
     name: 'OSM Standard (Official)',
-    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     subdomains: ['a', 'b', 'c'],
     maxZoom: 19,
-    attribution: '&copy; OpenStreetMap contributors',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   },
   {
     id: 'streets',
@@ -76,7 +76,7 @@ export const OSM_THEMES = [
     url: 'https://{s}.tile.openstreetmap.de/{z}/{x}/{y}.png',
     subdomains: ['a', 'b', 'c'],
     maxZoom: 19,
-    attribution: '&copy; OpenStreetMap contributors',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   },
   {
     id: 'satellite',
@@ -130,7 +130,7 @@ export default function SplitScreenMap({
     egressMarker: null,
   });
 
-  const [followVehicle, setFollowVehicle] = useState(true);
+  const [followVehicle, setFollowVehicle] = useState(false);
   const refLat = selectedDrive?.ref_lat || 52.4068;
   const refLon = selectedDrive?.ref_lon || -1.5065;
 
@@ -182,7 +182,7 @@ export default function SplitScreenMap({
       center: startPos,
       zoom: 17,
       zoomControl: false,
-      attributionControl: false,
+      attributionControl: true,
       preferCanvas: true,
       maxZoom: 20,
       minZoom: 12,
@@ -209,13 +209,20 @@ export default function SplitScreenMap({
     const syncView = (sourceMap, targetMap) => {
       if (syncingViewRef.current) return;
       syncingViewRef.current = true;
-      targetMap.stop();
-      targetMap.setView(sourceMap.getCenter(), sourceMap.getZoom(), { animate: false });
-      requestAnimationFrame(() => { syncingViewRef.current = false; });
+      try {
+        targetMap.setView(sourceMap.getCenter(), sourceMap.getZoom(), { animate: false });
+      } finally {
+        syncingViewRef.current = false;
+      }
     };
     const syncLeftToRight = () => syncView(leftMap, rightMap);
     const syncRightToLeft = () => syncView(rightMap, leftMap);
     const pauseFollow = () => setFollowVehicle(false);
+    const containers = [leftMap.getContainer(), rightMap.getContainer()];
+    const gestures = ['wheel', 'pointerdown', 'keydown'];
+    for (const container of containers) {
+      for (const gesture of gestures) container.addEventListener(gesture, pauseFollow, { passive: true, capture: true });
+    }
 
     leftMap.on('moveend', syncLeftToRight);
     rightMap.on('moveend', syncRightToLeft);
@@ -243,6 +250,9 @@ export default function SplitScreenMap({
     rLayers.egressMarker = L.marker([0, 0], { icon: createPinIcon('#059669', 'TUNNEL OUT') });
 
     return () => {
+      for (const container of containers) {
+        for (const gesture of gestures) container.removeEventListener(gesture, pauseFollow, true);
+      }
       leftMap.off('moveend', syncLeftToRight);
       rightMap.off('moveend', syncRightToLeft);
       leftMap.off('dragstart', pauseFollow);
@@ -251,6 +261,7 @@ export default function SplitScreenMap({
       rightMap.remove();
       leftMapRef.current = null;
       rightMapRef.current = null;
+      fittedRouteRef.current = null;
     };
   }, [refLat, refLon, selectedDrive?.id]);
 
@@ -352,15 +363,14 @@ export default function SplitScreenMap({
         [bounds.getNorth() - padLat, bounds.getEast() - padLng]
       );
       if (!innerBounds.contains(curSnappedPos)) {
-        map.stop();
-        map.panTo(curSnappedPos, { animate: true, duration: 0.6, easeLinearity: 0.25 });
+        map.panTo(curSnappedPos, { animate: false });
       }
     }
   }, [currentPoint, history, followVehicle, refLat, refLon]);
 
   const handleRecenter = useCallback(() => {
     if (!currentPoint || !leftMapRef.current || !rightMapRef.current) return;
-    const curPos = enuToLatLon(currentPoint.snapped_x || currentPoint.gt_x, currentPoint.snapped_y || currentPoint.gt_y, refLat, refLon);
+    const curPos = enuToLatLon(currentPoint.snapped_x ?? currentPoint.gt_x, currentPoint.snapped_y ?? currentPoint.gt_y, refLat, refLon);
     rightMapRef.current.setView(curPos, 18, { animate: true });
     setFollowVehicle(true);
   }, [currentPoint, refLat, refLon]);
@@ -443,7 +453,7 @@ export default function SplitScreenMap({
 
             <span className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono font-bold rounded bg-emerald-100 text-emerald-800 border border-emerald-300">
               <CheckCircle2 className="w-3 h-3" />
-              DRIFT: {driftPct.toFixed(2)}% (&lt; 10%)
+              REPLAY DRIFT: {driftPct === null ? 'Unavailable' : `${driftPct.toFixed(2)}%`}
             </span>
           </div>
         </div>
