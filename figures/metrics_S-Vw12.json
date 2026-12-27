@@ -15,24 +15,24 @@
     },
     "Standard EKF/UKF (No AI)": {
       "distance_m": 988.07,
-      "final_error_m": 88.34,
-      "max_error_m": 88.34,
-      "ate_rmse_m": 43.42,
-      "drift_pct": 8.94
+      "final_error_m": 87.78,
+      "max_error_m": 87.78,
+      "ate_rmse_m": 42.32,
+      "drift_pct": 8.88
     },
     "AI Velocity-Aided UKF": {
       "distance_m": 988.07,
-      "final_error_m": 76.96,
-      "max_error_m": 76.96,
-      "ate_rmse_m": 42.51,
-      "drift_pct": 7.79
+      "final_error_m": 30.37,
+      "max_error_m": 40.73,
+      "ate_rmse_m": 24.49,
+      "drift_pct": 3.07
     },
     "NavResilient + Map-Matching": {
       "distance_m": 988.07,
-      "final_error_m": 69.3,
-      "max_error_m": 69.3,
-      "ate_rmse_m": 38.44,
-      "drift_pct": 7.01
+      "final_error_m": 8.97,
+      "max_error_m": 22.62,
+      "ate_rmse_m": 14.11,
+      "drift_pct": 0.91
     }
   }
 }
