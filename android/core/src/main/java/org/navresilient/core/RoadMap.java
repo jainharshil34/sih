@@ -4,6 +4,7 @@ import java.io.DataInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.util.zip.GZIPInputStream;
 
 /** Offline road segments in WGS84. Distances and matching are in a local plane. */
@@ -71,6 +72,17 @@ public final class RoadMap {
 
     public int size() { return roads.length; }
     public Segment segment(int i) { return roads[i]; }
+
+    public byte[] nativeSnapshot() {
+        ByteBuffer buffer = ByteBuffer.allocate(8 + 17 * roads.length);
+        buffer.putInt(0x4e565231).putInt(roads.length);
+        for (Segment road : roads) {
+            buffer.putInt((int) Math.round(road.lat1 * 1e7)).putInt((int) Math.round(road.lon1 * 1e7));
+            buffer.putInt((int) Math.round(road.lat2 * 1e7)).putInt((int) Math.round(road.lon2 * 1e7));
+            buffer.put((byte) (road.oneWay ? 1 : 0));
+        }
+        return buffer.array();
+    }
 
     Match match(double lat, double lon, double eastScale, double northScale, double heading, double speed) {
         Match best = null;

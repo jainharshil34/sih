@@ -16,6 +16,7 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 import static org.navresilient.app.FieldRecorder.number;
 import static org.navresilient.app.FieldRecorder.vector;
+import org.navresilient.core.NativeNavigator;
 import org.navresilient.core.Navigator;
 
 /** All measurements and ticks are serialized on a single worker using elapsed realtime. */
@@ -26,8 +27,8 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
         void sensorGap();
     }
 
-    private final java.util.function.Supplier<Navigator> factory;
-    private Navigator navigator;
+    private final java.util.function.Supplier<NativeNavigator> factory;
+    private NativeNavigator navigator;
     private final FieldRecorder recorder;
     private final Output output;
     private final SensorManager sensors;
@@ -35,8 +36,6 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
     private final HandlerThread thread = new HandlerThread("navigation");
     private final Handler worker;
     private final float[] acc = new float[3], gyro = new float[3], gravity = new float[3], mag = new float[3];
-    private final float[] accSum = new float[3], gyroSum = new float[3];
-    private int accCount, gyroCount;
     private boolean shock;
     private long accTime, gyroTime, gravityTime, magTime;
     private volatile boolean closed;
@@ -50,9 +49,8 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
         }
     };
 
-    SensorSession(Context context, java.util.function.Supplier<Navigator> factory, FieldRecorder recorder, Output output) {
+    SensorSession(Context context, java.util.function.Supplier<NativeNavigator> factory, FieldRecorder recorder, Output output) {
         this.factory = factory;
-        this.navigator = factory.get();
         this.recorder = recorder;
         this.output = output;
         sensors = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
@@ -69,6 +67,7 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
 
     @SuppressLint("MissingPermission")
     private void startWorker() {
+        if (closed || !createEstimator()) return;
         if (!register(Sensor.TYPE_ACCELEROMETER, 20000) || !register(Sensor.TYPE_GYROSCOPE, 20000)) {
             output.status("This phone needs both an accelerometer and a gyroscope for inertial tracking.");
             close();
@@ -101,19 +100,15 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
             if (closed) return;
             long now = SystemClock.elapsedRealtimeNanos();
             if (lastStep > 0 && now - lastStep >= 300_000_000L) resetAfterGap(now);
-            boolean fresh = fresh(now, accTime, 300_000_000L) && fresh(now, gyroTime, 300_000_000L);
-            if (fresh) {
+            if (lastStep > 0) {
                 if (reportedUnavailable) {
                     output.status("Motion sensors resumed. Waiting for a fresh GNSS fix.");
                     record(now, "imu_resumed", "");
                 }
                 reportedUnavailable = false;
-                average(acc, accSum, accCount);
-                average(gyro, gyroSum, gyroCount);
-                accCount = 0; gyroCount = 0;
                 float[] g = fresh(now, gravityTime, 500_000_000L) ? gravity : null;
                 float[] m = fresh(now, magTime, 500_000_000L) ? mag : null;
-                Navigator.State state = navigator.step(now / 1e9, acc, gyro, g, m, shock);
+                Navigator.State state = navigator.snapshot(shock);
                 if (recorder != null) record(now, "step", ",\"acc_mps2\":" + vector(acc)
                     + ",\"gyro_radps\":" + vector(gyro) + ",\"gravity_mps2\":" + vector(g)
                     + ",\"mag_ut\":" + vector(m) + ",\"shock\":" + shock
@@ -123,7 +118,6 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
                     + ",\"aligned\":" + state.calibrated + ",\"model_used\":" + state.modelUsed
                     + ",\"road_matched\":" + state.roadMatched);
                 output.state(state);
-                lastStep = now;
                 shock = false;
             } else if (!reportedUnavailable && now - startedAt >= 300_000_000L) {
                 resetAfterGap(now);
@@ -135,17 +129,27 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
     };
 
     private void resetAfterGap(long now) {
-        navigator = factory.get();
+        if (navigator != null) navigator.close();
+        navigator = null;
+        if (!createEstimator()) return;
         firstUsableSample = now;
         lastStep = 0;
         accTime = gyroTime = gravityTime = magTime = 0;
-        java.util.Arrays.fill(accSum, 0);
-        java.util.Arrays.fill(gyroSum, 0);
-        accCount = gyroCount = 0;
         shock = false;
         reportedUnavailable = true;
         record(now, "imu_gap", "");
         output.sensorGap();
+    }
+
+    private boolean createEstimator() {
+        try {
+            navigator = factory.get();
+            return true;
+        } catch (IllegalArgumentException | LinkageError e) {
+            output.status("This phone could not start the native engine. Check the offline map or reinstall the app.");
+            close();
+            return false;
+        }
     }
 
     static boolean fresh(long now, long sample, long limit) {
@@ -153,24 +157,39 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
     }
 
     @Override public void onSensorChanged(SensorEvent event) {
-        if (closed || event.timestamp < firstUsableSample
+        if (closed || navigator == null || event.timestamp < firstUsableSample
             || !fresh(SystemClock.elapsedRealtimeNanos(), event.timestamp, 500_000_000L)
             || event.values.length < 3 || !Float.isFinite(event.values[0])
             || !Float.isFinite(event.values[1]) || !Float.isFinite(event.values[2])) return;
         float[] target;
         switch (event.sensor.getType()) {
             case Sensor.TYPE_ACCELEROMETER:
-                accumulate(accSum, event.values);
-                accCount++;
+                if (event.timestamp <= accTime) return;
+                System.arraycopy(event.values, 0, acc, 0, 3);
                 float[] v = event.values;
                 float magnitudeSquared = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
                 shock |= magnitudeSquared > 23 * 23 || magnitudeSquared < 9;
                 accTime = event.timestamp;
                 return;
             case Sensor.TYPE_GYROSCOPE:
-                accumulate(gyroSum, event.values);
-                gyroCount++;
+                if (event.timestamp <= gyroTime) return;
+                System.arraycopy(event.values, 0, gyro, 0, 3);
                 gyroTime = event.timestamp;
+                if (lastStep > 0 && gyroTime - lastStep >= 300_000_000L) {
+                    resetAfterGap(gyroTime);
+                    return;
+                }
+                if (fresh(gyroTime + 12_000_000L, accTime, 85_000_000L)) {
+                    float[] g = fresh(gyroTime, gravityTime, 500_000_000L) ? gravity : null;
+                    float[] m = fresh(gyroTime, magTime, 500_000_000L) ? mag : null;
+                    if (navigator.push(gyroTime / 1e9, acc, gyro, g, m)) {
+                        lastStep = gyroTime;
+                        if (recorder != null) record(SystemClock.elapsedRealtimeNanos(), "imu",
+                            ",\"gyro_elapsed_ms\":" + recorder.millis(gyroTime) + ",\"acc_elapsed_ms\":" + recorder.millis(accTime)
+                            + ",\"acc_mps2\":" + vector(acc) + ",\"gyro_radps\":" + vector(gyro)
+                            + ",\"gravity_mps2\":" + vector(g) + ",\"mag_ut\":" + vector(m));
+                    }
+                }
                 return;
             case Sensor.TYPE_GRAVITY: target = gravity; gravityTime = event.timestamp; break;
             case Sensor.TYPE_MAGNETIC_FIELD:
@@ -181,22 +200,10 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
         System.arraycopy(event.values, 0, target, 0, 3);
     }
 
-    private static void accumulate(float[] sum, float[] value) {
-        for (int i = 0; i < sum.length; i++) sum[i] += value[i];
-    }
-
-    private static void average(float[] output, float[] sum, int count) {
-        if (count == 0) return;
-        for (int i = 0; i < output.length; i++) {
-            output[i] = sum[i] / count;
-            sum[i] = 0;
-        }
-    }
-
     @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
     @Override public void onLocationChanged(Location location) {
-        if (closed) return;
+        if (closed || navigator == null) return;
         long now = SystemClock.elapsedRealtimeNanos();
         long stamp = location.getElapsedRealtimeNanos();
         double speed = location.hasSpeed() ? location.getSpeed() : Double.NaN;
@@ -204,8 +211,9 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
         double accuracy = location.hasAccuracy() ? location.getAccuracy() : Double.NaN;
         boolean eligible = !reportedUnavailable && stamp >= firstUsableSample
             && fresh(now, stamp, 1_250_000_000L) && location.hasAccuracy();
+        double altitude = location.hasAltitude() ? location.getAltitude() : Double.NaN;
         boolean accepted = eligible && navigator.fix(stamp / 1e9, location.getLatitude(), location.getLongitude(),
-            speed, bearing, accuracy);
+            altitude, speed, bearing, accuracy);
         if (recorder != null) record(now, "gnss", ",\"fix_elapsed_ms\":" + recorder.millis(stamp)
             + ",\"lat\":" + number(location.getLatitude()) + ",\"lon\":" + number(location.getLongitude())
             + ",\"speed_mps\":" + number(speed) + ",\"heading_rad\":" + number(bearing)
@@ -217,7 +225,7 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
     }
 
     private void signalLost() {
-        if (closed) return;
+        if (closed || navigator == null) return;
         navigator.signalLost();
         record(SystemClock.elapsedRealtimeNanos(), "gnss_lost", "");
     }
@@ -236,6 +244,7 @@ final class SensorSession implements SensorEventListener, LocationListener, Auto
                 locations.removeUpdates(this);
                 locations.unregisterGnssStatusCallback(receiver);
             } finally {
+                if (navigator != null) navigator.close();
                 if (recorder != null) recorder.finish("stopped");
                 thread.quitSafely();
             }

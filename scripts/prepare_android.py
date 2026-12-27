@@ -2,19 +2,20 @@
 
 import argparse
 import gzip
+import hashlib
 import json
 import struct
 from pathlib import Path
 
 import numpy as np
 import torch
-from safetensors.torch import load_file
+from safetensors.torch import load_file, safe_open
 
 from navresilient.mapmatching.graph_loader import OSMGraphLoader
 from navresilient.models.tcn_velocity import TCNVelocityNet
 
 
-def export(output: Path, weights: Path, map_path: Path):
+def export(output: Path, weights: Path, map_path: Path, motion_heads=None):
     output.mkdir(parents=True, exist_ok=True)
     net = TCNVelocityNet().eval()
     net.load_state_dict(load_file(weights))
@@ -26,11 +27,22 @@ def export(output: Path, weights: Path, map_path: Path):
             names.extend(f"tcn.{i}.bn{n}.{k}" for k in ("weight", "bias", "running_mean", "running_var"))
         if i == 0:
             names.extend(f"tcn.0.shortcut.{k}" for k in ("weight", "bias"))
-    for head in ("head_vel", "head_var"):
+    heads = ["head_vel", "head_var"]
+    if motion_heads:
+        with safe_open(motion_heads, framework="pt") as source:
+            meta = source.metadata() or {}
+            if meta.get("base_model_sha256") != hashlib.sha256(weights.read_bytes()).hexdigest():
+                raise ValueError("Motion heads were trained against different features")
+        motion = load_file(motion_heads)
+        tensors.update(motion)
+        heads += ["head_acc"]
+        if "head_stop.0.weight" in motion:
+            heads += ["head_stop"]
+    for head in heads:
         for i in (0, 2):
             names.extend(f"{head}.{i}.{k}" for k in ("weight", "bias"))
     with (output / "velocity.bin").open("wb") as out:
-        out.write(b"NVT1")
+        out.write(b"NVT2" if motion_heads else b"NVT1")
         for name in names:
             out.write(tensors[name].numpy().astype(">f4").tobytes())
 
@@ -64,11 +76,12 @@ def main():
     parser.add_argument("--weights", type=Path, default=Path("artifacts/models/tcn_velocity.safetensors"))
     parser.add_argument("--map", type=Path, default=Path("artifacts/maps/worcestershire.graphml.gz"))
     parser.add_argument("--map-only", type=Path, help="Write an importable .nvr.gz offline map snapshot")
+    parser.add_argument("--motion-heads", type=Path, help="Optional trained acceleration and stop heads for the native engine")
     args = parser.parse_args()
     if args.map_only:
         export_map(args.map, args.map_only)
     else:
-        export(args.out, args.weights, args.map)
+        export(args.out, args.weights, args.map, args.motion_heads)
 
 
 if __name__ == "__main__":

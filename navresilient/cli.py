@@ -15,13 +15,7 @@ import math
 from pathlib import Path
 import sys
 import time
-import torch
-
-from navresilient.contract import GNSSFix, IMUFrame
-from navresilient.io_vnbd_loader import load_smartphone_drive
 from navresilient.server import StandaloneEdgeEngine
-from navresilient.simulate_gnss_outage import GNSSOutageSimulator
-from navresilient.mapmatching.graph_loader import OSMGraphLoader
 
 
 def main():
@@ -47,11 +41,12 @@ def main():
     parser.add_argument("--gnss-timeout", type=float, default=1.2, help="Seconds between the last accepted fix and timeout")
     parser.add_argument("--experimental-residual", action="store_true", help="Enable the experimental residual model")
     parser.add_argument("--inference-threads", type=int, default=1, help="CPU threads for the small streaming TCN")
+    parser.add_argument("--native-dir", type=Path, help="Directory containing the native SDK library and velocity.bin")
+    parser.add_argument("--sensor-profile", choices=["mems", "fog"], default="mems", help="Native IMU noise profile")
 
     args = parser.parse_args()
     if not 1 <= args.inference_threads <= 16:
         parser.error('Inference threads must be between 1 and 16')
-    torch.set_num_threads(args.inference_threads)
     if not (4 < args.fs <= 1000 and math.isfinite(args.gnss_timeout) and args.gnss_timeout > 0):
         parser.error('Invalid IMU rate or GNSS timeout')
     if not (-89.99 <= args.ref_lat <= 89.99 and -180 <= args.ref_lon <= 180):
@@ -60,9 +55,28 @@ def main():
         if path is not None and (not path.is_file() or path.suffix.lower() != '.safetensors'):
             parser.error('Model arguments must point to existing .safetensors files')
     graph = None
-    if args.map:
-        graph = OSMGraphLoader(ref_lat=args.ref_lat, ref_lon=args.ref_lon)
-        graph.load_snapshot(args.map)
+    backend = None
+    if args.native_dir:
+        from navresilient.native_backend import NativeBackend
+
+        if args.velocity_model or args.residual_model or args.experimental_residual:
+            parser.error("Native mode loads velocity.bin and uses the shared fusion engine")
+        road_map = args.map or (args.native_dir / "roads.nvr.gz" if (args.native_dir / "roads.nvr.gz").is_file() else None)
+        try:
+            backend = NativeBackend(NativeBackend.default_library(args.native_dir), args.native_dir / "velocity.bin",
+                                    road_map, args.sensor_profile, args.gnss_timeout)
+            backend.create().close()
+        except (OSError, ValueError, AttributeError) as exc:
+            parser.error(str(exc))
+    else:
+        import torch
+
+        torch.set_num_threads(args.inference_threads)
+        if args.map:
+            from navresilient.mapmatching.graph_loader import OSMGraphLoader
+
+            graph = OSMGraphLoader(ref_lat=args.ref_lat, ref_lon=args.ref_lon)
+            graph.load_snapshot(args.map)
 
     params = {}
     if args.velocity_model:
@@ -76,6 +90,7 @@ def main():
         graph_loader=graph,
         gnss_timeout_s=args.gnss_timeout,
         enable_residual=args.experimental_residual,
+        native_backend=backend,
         **params,
     )
     if args.velocity_model and not engine.engine.velocity_model.is_fitted:
@@ -93,6 +108,9 @@ def main():
         engine.run_udp_server(host=args.host, port=args.port)
 
     elif args.mode == "replay":
+        from navresilient.io_vnbd_loader import load_smartphone_drive
+        from navresilient.simulate_gnss_outage import GNSSOutageSimulator
+
         if not args.replay_csv:
             print("Error: --replay-csv required for replay mode", file=sys.stderr)
             sys.exit(1)

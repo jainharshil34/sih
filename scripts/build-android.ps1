@@ -1,7 +1,9 @@
 param(
     [string]$Sdk = $env:ANDROID_HOME,
     [string]$Python = '.venv-sih/Scripts/python.exe',
-    [ValidateSet('NavResilient-debug.apk', 'NavResilient-field-test.apk')]
+    [string]$Ndk = $env:ANDROID_NDK_HOME,
+    [string]$MotionHeads,
+    [ValidateSet('NavResilient-debug.apk', 'NavResilient-field-test.apk', 'NavResilient-native-field-test.apk')]
     [string]$OutputName = 'NavResilient-debug.apk'
 )
 $ErrorActionPreference = 'Stop'
@@ -12,6 +14,13 @@ try {
     $tool = Join-Path $Sdk 'build-tools/35.0.0'
     $platform = Join-Path $Sdk 'platforms/android-35/android.jar'
     if (!(Test-Path -LiteralPath $platform)) { throw 'Install platform android-35 and build-tools 35.0.0 first.' }
+    if (!$Ndk) {
+        $Ndk = Get-ChildItem -LiteralPath (Join-Path $Sdk 'ndk') -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (!$Ndk) { throw 'Install Android NDK r27 or later in the SDK, or pass -Ndk.' }
+    $clang = Join-Path $Ndk 'toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe'
+    if (!(Test-Path -LiteralPath $clang)) { throw 'The Android NDK host compiler is missing.' }
     $jdk = $env:JAVA_HOME
     if (!$jdk) {
         $oldAction = $ErrorActionPreference
@@ -29,9 +38,24 @@ try {
     $classes = Join-Path $target 'class'
     $dex = Join-Path $target 'dex'
     $assets = Join-Path $target 'assets'
+    $nativePackage = Join-Path $target 'package'
     New-Item -ItemType Directory -Force -Path $target,$classes,$dex,$assets | Out-Null
-    & $Python -B -m scripts.prepare_android --out $assets
+    $assetArguments = @('--out', $assets)
+    if ($MotionHeads) { $assetArguments += @('--motion-heads', $MotionHeads) }
+    & $Python -B -m scripts.prepare_android @assetArguments
     if ($LASTEXITCODE) { throw 'Android asset export failed' }
+    $abis = @{ 'arm64-v8a' = 'aarch64-linux-android'; 'armeabi-v7a' = 'armv7a-linux-androideabi';
+               'x86_64' = 'x86_64-linux-android'; 'x86' = 'i686-linux-android' }
+    foreach ($abi in $abis.Keys) {
+        $destination = Join-Path $nativePackage "lib/$abi"
+        New-Item -ItemType Directory -Force -Path $destination | Out-Null
+        $triple = $abis[$abi] + '24'
+        & $clang "--target=$triple" -std=c++17 -O3 -DNDEBUG -fPIC -shared -static-libstdc++ `
+            '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' '-Wl,-soname,libnavresilient_core.so' `
+            -I native/include native/src/navigation.cpp native/src/assets.cpp native/src/android.cpp `
+            -o (Join-Path $destination 'libnavresilient_core.so')
+        if ($LASTEXITCODE) { throw "Native Android compilation failed for $abi" }
+    }
     $sources = @(Get-ChildItem android/core/src/main/java,android/app/src/main/java -Recurse -Filter '*.java' |
                  Select-Object -ExpandProperty FullName)
     & $javac -encoding UTF-8 --release 8 -classpath $platform -d $classes @sources
@@ -46,6 +70,8 @@ try {
     if ($LASTEXITCODE) { throw 'Android package generation failed' }
     & $archive uf $base -C $dex classes.dex
     if ($LASTEXITCODE) { throw 'DEX packaging failed' }
+    & $archive uf $base -C $nativePackage lib
+    if ($LASTEXITCODE) { throw 'Native Android library packaging failed' }
     $aligned = Join-Path $target 'aligned.apk'
     & (Join-Path $tool 'zipalign.exe') -f -P 16 4 $base $aligned
     if ($LASTEXITCODE) { throw 'APK alignment failed' }

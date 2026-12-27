@@ -20,11 +20,11 @@ import socket
 import sys
 import threading
 import time
-from typing import Optional, TextIO
+from typing import Optional, TextIO, TYPE_CHECKING
 
 from navresilient.contract import DriftCorrectedState, GNSSFix, IMUFrame
-from navresilient.engine import NavResilientEngine
-from navresilient.mapmatching.graph_loader import OSMGraphLoader
+if TYPE_CHECKING:
+    from navresilient.mapmatching.graph_loader import OSMGraphLoader
 
 
 MAX_FRAME_BYTES = 4096
@@ -95,12 +95,18 @@ class StandaloneEdgeEngine:
         enable_residual: bool = False,
         model_path: Optional[str] = "artifacts/models/tcn_velocity.safetensors",
         residual_model_path: Optional[str] = "artifacts/models/ai_residual_net.safetensors",
+        native_backend=None,
     ):
-        self.engine_options = dict(fs_imu=fs_imu, ref_lat=ref_lat, ref_lon=ref_lon, ref_alt=ref_alt,
+        options = dict(fs_imu=fs_imu, ref_lat=ref_lat, ref_lon=ref_lon, ref_alt=ref_alt,
                                    graph_loader=graph_loader, gnss_timeout_s=gnss_timeout_s,
-                                   enable_residual=enable_residual, model_path=model_path,
-                                   residual_model_path=residual_model_path)
-        self.engine = NavResilientEngine(**self.engine_options)
+                                   enable_residual=enable_residual, model_path=model_path, residual_model_path=residual_model_path)
+        self.engine_options = dict(options, native_backend=native_backend)
+        if native_backend:
+            self.engine = native_backend.create()
+        else:
+            from navresilient.engine import NavResilientEngine
+
+            self.engine = NavResilientEngine(**options)
         self._last_stream_time = -1.0
         self._last_imu_time = -1.0
 
@@ -121,7 +127,11 @@ class StandaloneEdgeEngine:
             self.engine.push_gnss(gnss)
         elif imu is not None:
             self._last_imu_time = t
-            return self.engine.push_imu(imu)
+            try:
+                return self.engine.push_imu(imu)
+            except ValueError:
+                if self.engine_options["native_backend"] is None:
+                    raise
         return None
 
     def run_stdio_pipe(self, in_stream: TextIO = sys.stdin, out_stream: TextIO = sys.stdout):

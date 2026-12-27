@@ -28,7 +28,7 @@ import java.io.OutputStream;
 import java.util.Locale;
 import org.navresilient.core.Navigator;
 import org.navresilient.core.RoadMap;
-import org.navresilient.core.VelocityModel;
+import org.navresilient.core.NativeNavigator;
 
 /** Driver-facing, offline-only navigation monitor. Start and map selection are parked actions. */
 public final class MainActivity extends Activity {
@@ -42,7 +42,7 @@ public final class MainActivity extends Activity {
     private final Runnable refreshCapture = this::updateCaptureControls;
     private MapView mapView;
     private int surface, ink, muted, primary, onPrimary, road, mapSurface;
-    private VelocityModel velocityModel;
+    private byte[] velocityModel;
     private RoadMap roadMap;
     private SensorSession session;
     private int generation;
@@ -65,10 +65,20 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         createLayout();
         new Thread(() -> {
-            VelocityModel model = null;
+            byte[] model = null;
             RoadMap map = null;
-            try { model = new VelocityModel(getAssets().open("velocity.bin")); }
-            catch (IOException e) { android.util.Log.e("NavResilient", "Cannot load packaged model", e); }
+            try (java.io.InputStream input = getAssets().open("velocity.bin");
+                 java.io.ByteArrayOutputStream packed = new java.io.ByteArrayOutputStream()) {
+                byte[] chunk = new byte[4096];
+                int count;
+                while ((count = input.read(chunk)) != -1 && packed.size() + count <= 1024 * 1024)
+                    packed.write(chunk, 0, count);
+                if (count != -1) throw new IOException("Velocity model exceeds size limit");
+                byte[] bytes = packed.toByteArray();
+                try (NativeNavigator check = new NativeNavigator(bytes, null)) { model = bytes; }
+            } catch (IOException | IllegalArgumentException | LinkageError e) {
+                android.util.Log.e("NavResilient", "Cannot load packaged model or native engine", e);
+            }
             try { map = new RoadMap(getAssets().open("roads.nvr.gz")); }
             catch (IOException e) { android.util.Log.w("NavResilient", "Cannot load packaged map", e); }
             String savedMap = getPreferences(MODE_PRIVATE).getString("offlineMap", null);
@@ -79,7 +89,7 @@ public final class MainActivity extends Activity {
                     android.util.Log.w("NavResilient", "Saved map unavailable; retaining bundled map");
                 }
             }
-            final VelocityModel loadedModel = model;
+            final byte[] loadedModel = model;
             final RoadMap loadedMap = map;
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
@@ -218,9 +228,9 @@ public final class MainActivity extends Activity {
         mode.setText("Waiting for GNSS");
         tracking.setText("Stop tracking");
         selectMap.setEnabled(false);
-        VelocityModel model = velocityModel;
-        RoadMap map = roadMap;
-        session = new SensorSession(this, () -> new Navigator(model, map), recorder, new SensorSession.Output() {
+        byte[] model = velocityModel;
+        byte[] roads = roadMap == null ? null : roadMap.nativeSnapshot();
+        session = new SensorSession(this, () -> new NativeNavigator(model, roads), recorder, new SensorSession.Output() {
             @Override public void state(Navigator.State state) {
                 runOnUiThread(() -> { if (active == generation) render(state); });
             }
@@ -294,8 +304,7 @@ public final class MainActivity extends Activity {
         String mapCue = state.roadMatched ? " · Offline road constraint" : "";
         String newFeedback = cue + aiding + mapCue;
         if (!feedback.getText().toString().equals(newFeedback)) feedback.setText(newFeedback);
-        mapView.state = state;
-        mapView.invalidate();
+        mapView.present(state);
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
@@ -423,8 +432,40 @@ public final class MainActivity extends Activity {
     private final class MapView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path pointer = new Path();
+        private final java.util.ArrayList<RoadMap.Segment> nearby = new java.util.ArrayList<>();
+        private RoadMap cachedMap;
+        private double cacheLat, cacheLon, cacheHeight, cacheWidth;
+        private double fromLat, fromLon, fromHeading, displayLat, displayLon, displayHeading;
+        private long transitionStart;
+        private int transitionMillis;
         Navigator.State state;
         MapView() { super(MainActivity.this); setContentDescription("Offline road map. Waiting for position."); }
+
+        void present(Navigator.State next) {
+            long now = SystemClock.uptimeMillis();
+            if (state == null) {
+                displayLat = next.latitude;
+                displayLon = next.longitude;
+                displayHeading = next.heading;
+            } else {
+                interpolate(now);
+            }
+            fromLat = displayLat;
+            fromLon = displayLon;
+            fromHeading = displayHeading;
+            transitionStart = now;
+            transitionMillis = next.mode == Navigator.Mode.RECOVERING ? 250 : 100;
+            state = next;
+            invalidate();
+        }
+
+        private boolean interpolate(long now) {
+            double progress = Math.min(1, (now - transitionStart) / (double) transitionMillis);
+            displayLat = fromLat + progress * (state.latitude - fromLat);
+            displayLon = fromLon + progress * longitudeDifference(state.longitude, fromLon);
+            displayHeading = fromHeading + progress * Math.IEEEremainder(state.heading - fromHeading, 2 * Math.PI);
+            return progress < 1;
+        }
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
@@ -433,18 +474,19 @@ public final class MainActivity extends Activity {
                 message(canvas, "Awaiting GNSS fix");
                 return;
             }
+            if (interpolate(SystemClock.uptimeMillis())) postInvalidateOnAnimation();
             float cx = getWidth() / 2f, cy = getHeight() / 2f;
             double scale = dp(1) / 1.35;
             double north = RoadMap.METRES_PER_DEGREE * scale;
-            double east = north * Math.cos(Math.toRadians(state.latitude));
+            double east = north * Math.cos(Math.toRadians(displayLat));
             paint.setColor(road); paint.setStrokeWidth(dp(2));
             boolean covered = false;
-            if (roadMap != null) for (int i = 0; i < roadMap.size(); i++) {
-                RoadMap.Segment s = roadMap.segment(i);
-                float x = (float) (cx + (s.lon1 - state.longitude) * east);
-                float y = (float) (cy - (s.lat1 - state.latitude) * north);
-                float x2 = (float) (cx + (s.lon2 - state.longitude) * east);
-                float y2 = (float) (cy - (s.lat2 - state.latitude) * north);
+            updateRoadCache(cy / north, cx / Math.max(east, .01));
+            for (RoadMap.Segment s : nearby) {
+                float x = (float) (cx + longitudeDifference(s.lon1, displayLon) * east);
+                float y = (float) (cy - (s.lat1 - displayLat) * north);
+                float x2 = (float) (cx + longitudeDifference(s.lon2, displayLon) * east);
+                float y2 = (float) (cy - (s.lat2 - displayLat) * north);
                 if (Math.max(x, x2) < 0 || Math.min(x, x2) > getWidth() ||
                     Math.max(y, y2) < 0 || Math.min(y, y2) > getHeight()) continue;
                 canvas.drawLine(x, y, x2, y2, paint);
@@ -453,12 +495,34 @@ public final class MainActivity extends Activity {
             if (!covered) message(canvas, "No offline roads nearby");
             paint.setColor(primary);
             canvas.save();
-            canvas.rotate((float) Math.toDegrees(state.heading), cx, cy);
+            canvas.rotate((float) Math.toDegrees(displayHeading), cx, cy);
             pointer.reset();
             pointer.moveTo(cx, cy - dp(13)); pointer.lineTo(cx + dp(8), cy + dp(9));
             pointer.lineTo(cx, cy + dp(5)); pointer.lineTo(cx - dp(8), cy + dp(9)); pointer.close();
             canvas.drawPath(pointer, paint);
             canvas.restore();
+        }
+
+        private double longitudeDifference(double lon, double centre) {
+            return Math.IEEEremainder(lon - centre, 360);
+        }
+
+        private void updateRoadCache(double height, double width) {
+            if (cachedMap == roadMap && Math.abs(displayLat - cacheLat) + height <= cacheHeight
+                && Math.abs(longitudeDifference(displayLon, cacheLon)) + width <= cacheWidth) return;
+            nearby.clear();
+            cachedMap = roadMap;
+            cacheLat = displayLat;
+            cacheLon = displayLon;
+            cacheHeight = height * 2;
+            cacheWidth = width * 2;
+            if (roadMap == null) return;
+            for (int i = 0; i < roadMap.size(); i++) {
+                RoadMap.Segment s = roadMap.segment(i);
+                double a = longitudeDifference(s.lon1, cacheLon), b = longitudeDifference(s.lon2, cacheLon);
+                if (Math.min(s.lat1, s.lat2) <= cacheLat + cacheHeight && Math.max(s.lat1, s.lat2) >= cacheLat - cacheHeight
+                    && Math.min(a, b) <= cacheWidth && Math.max(a, b) >= -cacheWidth) nearby.add(s);
+            }
         }
         private void message(Canvas canvas, String text) {
             paint.setColor(muted);
