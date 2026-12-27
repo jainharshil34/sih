@@ -44,6 +44,8 @@ def summarize(path):
             if kind == "imu_gap":
                 counts["imu_gaps"] += 1
                 previous_mode = None
+            if kind == "imu":
+                counts["imu_samples"] += 1
             if kind != "step":
                 continue
             mode = row.get("mode")
@@ -64,7 +66,7 @@ def summarize(path):
     steps = sum(modes.values())
     return {"end_reason": end, "steps": steps, "mode_frames": modes, "transitions": transitions,
             "fixes": counts["fixes"], "accepted_fixes": counts["accepted_fixes"],
-            "imu_gaps": counts["imu_gaps"], "step_intervals_at_least_200ms": late,
+            "imu_gaps": counts["imu_gaps"], "imu_samples": counts["imu_samples"], "step_intervals_at_least_200ms": late,
             "max_step_interval_ms": max_gap, "mean_step_hz": (steps - 1) * 1000 / span if span else None}
 
 

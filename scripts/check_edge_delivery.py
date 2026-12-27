@@ -46,8 +46,10 @@ def captured(path):
             yield t, row
 
 
-def check(rate, packets, map_path=None, ref_lat=52.23328, ref_lon=-2.138977):
+def check(rate, packets, map_path=None, ref_lat=52.23328, ref_lon=-2.138977, native_dir=None):
     command = [sys.executable, "-B", "-m", "navresilient.cli", "--mode", "stdio", "--fs", str(rate)]
+    if native_dir:
+        command += ["--native-dir", str(native_dir)]
     if map_path is not None:
         command += ["--map", str(map_path), "--ref-lat", str(ref_lat), "--ref-lon", str(ref_lon)]
     incoming = Queue()
@@ -150,6 +152,7 @@ def main():
     p.add_argument("--seconds", type=int, default=10)
     p.add_argument("--input", type=Path, help="JSONL captured from a real sensor, with timestamp_s")
     p.add_argument("--map", type=Path)
+    p.add_argument("--native-dir", type=Path)
     p.add_argument("--ref-lat", type=float, default=52.23328)
     p.add_argument("--ref-lon", type=float, default=-2.138977)
     p.add_argument("--out", type=Path)
@@ -158,9 +161,10 @@ def main():
     if not 5 <= args.rate <= 1000 or args.seconds < 3:
         p.error("Use 5–1000 Hz and a synthetic duration of at least three seconds")
     packets = captured(args.input) if args.input else synthetic(args.rate, args.seconds, args.ref_lat, args.ref_lon)
-    report = check(args.rate, packets, args.map, args.ref_lat, args.ref_lon)
+    report = check(args.rate, packets, args.map, args.ref_lat, args.ref_lon, args.native_dir)
     report.update(source="captured sensor replay" if args.input else "synthetic host playback",
-                  offline_map=bool(args.map))
+                  offline_map=bool(args.map or (args.native_dir and (args.native_dir / "roads.nvr.gz").is_file())),
+                  backend="native" if args.native_dir else "python")
     result = json.dumps(report, indent=2, allow_nan=False)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

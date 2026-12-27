@@ -4,7 +4,7 @@ The native app runs the trained velocity model and its position estimator on the
 
 ## Install and use
 
-Install the signed debug APK on Android 7.0 or newer. A phone needs a functioning accelerometer, gyroscope and GNSS receiver to demonstrate inertial operation. The map, inference and view code use platform APIs and Java, with no native ABI or Google Play Services dependency.
+Install the signed native field-test APK on Android 7.0 or newer. A phone needs a functioning accelerometer, gyroscope and GNSS receiver. The APK uses the platform sensor and location APIs and bundles ARM64, ARMv7, x86-64 and x86 libraries. [Shared engine and SDK](../docs/NATIVE_ENGINE.md)
 
 1. Open the app and mount the phone while parked.
 2. Select **Start tracking**, grant precise location and wait for a fix outdoors. Alignment learns from motion while GNSS is available.
@@ -21,14 +21,14 @@ The [field-test handoff](../docs/FIELD_TEST.md) covers route coverage checks, th
 
 ## Build from source
 
-Install a full JDK and Android SDK packages `platforms;android-35` and `build-tools;35.0.0`. Start from the repository root after installing the Python dependencies.
+Install a full JDK, Android NDK r27 or later, and Android SDK packages `platforms;android-35` and `build-tools;35.0.0`. Start from the repository root after installing the Python dependencies. [Android NDK downloads](https://developer.android.com/ndk/downloads)
 
 ```powershell
-./scripts/build-android.ps1 -Sdk 'C:/path/to/Android/Sdk' -OutputName NavResilient-field-test.apk
-adb install -r build/android/NavResilient-field-test.apk
+./scripts/build-android.ps1 -Sdk 'C:/path/to/Android/Sdk' -OutputName NavResilient-native-field-test.apk
+adb install -r build/android/NavResilient-native-field-test.apk
 ```
 
-The build exports numeric tensors from the repository Safetensors checkpoint, folds inference-time batch normalization in the Java runtime, packages the road snapshot, and signs an installable local debug APK. The debug key remains in the ignored build directory. The generated APK targets API 35 and supports API 24+. The signing key is for testing.
+The build exports the model, compiles the shared C++ library, packages the road snapshot, and signs a local debug APK. Pass `-MotionHeads build/native/motion_heads.safetensors` to bundle the trained acceleration head. The generated APK targets API 35 and supports API 24+. The signing key is for testing.
 
 ## Verification
 
@@ -37,4 +37,4 @@ The build exports numeric tensors from the repository Safetensors checkpoint, fo
 ./.venv-sih/Scripts/python.exe -B -m scripts.benchmark_android --duration 40
 ```
 
-The first command compares the exported Java TCN with Python and checks map loading and GNSS transitions. The second replays IO-VNBD through the actual Android estimator on a host JVM. Hardware acceptance requires a mounted phone run with recorded sensor timestamps, an independent position reference, measured update rate, offline map coverage, and an observed blackout and recovery. Use the accuracy and device gates in [the deliverables evidence](../docs/SIH_DELIVERABLES.md).
+These commands check the Java comparison implementation. Use the [native replay and latency commands](../docs/NATIVE_ENGINE.md#replay-and-latency) for the shared C++ engine. Hardware acceptance requires a mounted phone run with recorded sensor timestamps, an independent position reference, measured update rate, offline map coverage, and an observed blackout and recovery. [Deliverables evidence](../docs/SIH_DELIVERABLES.md)

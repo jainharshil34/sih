@@ -2,6 +2,7 @@
 
 - [Android app build and installation](android/README.md)
 - [SIH deliverables and verification evidence](docs/SIH_DELIVERABLES.md)
+- [Shared C++ navigation engine and native edge SDK](docs/NATIVE_ENGINE.md)
 
 NavResilient is a ground-vehicle GNSS/INS research prototype for SIH26168. The Python engine accepts IMU and GNSS observations, estimates forward motion, and can constrain its estimate with an independently supplied offline road graph. The browser dashboard plays a recorded route and displays a separate, generated benchmark report.
 
