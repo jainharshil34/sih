@@ -1,5 +1,7 @@
 # NavResilient Final Audit
 
+Historical audit snapshot. For current measurements and remaining SIH acceptance work, see the [engineering roadmap](SIH_ROADMAP.md).
+
 Audit date: 2026-09-25
 
 ## Verified fixes

@@ -1,0 +1,87 @@
+{
+  "drive": "S-Vw12",
+  "outage_start_s": 20.0,
+  "outage_duration_s": 40.0,
+  "distance_travelled_m": 1000.98,
+  "sih_target_threshold_pct": 10.0,
+  "sih_benchmark_passed": false,
+  "seed": 0,
+  "reference": "Recorded smartphone GNSS position proxy",
+  "aiding_input": "Recorded smartphone GNSS fixes",
+  "reference_sha256": null,
+  "offline_map": "worcestershire.graphml.gz",
+  "input_sha256": "f69e0f39ab555fe954d219f87d8d552770d10f4b86ec0a8c27716ef119faff16",
+  "map_sha256": "387ac696f9afe24f21bd2f42c2436b1e7982008804939c9baee263c829ade79d",
+  "sample_rate_hz": 9.999999999999858,
+  "sample_count": 918,
+  "already_denied_at_outage_start": true,
+  "loss_detection_delay_s": null,
+  "recovery_delay_s": null,
+  "recovery_position_step_m": null,
+  "outage_map_matches": 401,
+  "full_engine_features": {
+    "offline_map_enabled": true,
+    "ai_velocity_requested": true,
+    "residual_requested": true
+  },
+  "p95_imu_step_ms": 3.32715,
+  "model_sha256": {
+    "tcn_velocity.safetensors": "829f3c0bc65872aa34bf3858af2c6a462bd9f159e00db106ea71bc86a1715335",
+    "ai_residual_net.safetensors": "f2aaad16c6c2d1d18d68409cf3093e3730d3d73c880a644162e5e655cc3e1cfc"
+  },
+  "processing_throughput_hz": 445.48814412025314,
+  "runtime_models": {
+    "velocity": true,
+    "residual": true
+  },
+  "results": {
+    "Raw IMU Double Integration": {
+      "distance_m": 1000.98,
+      "final_error_m": 295.39,
+      "max_error_m": 295.39,
+      "ate_rmse_m": 186.53,
+      "drift_pct": 29.51011089830377,
+      "passed_sih_budget": false
+    },
+    "Standard EKF/UKF (No AI)": {
+      "distance_m": 1000.98,
+      "final_error_m": 208.34,
+      "max_error_m": 208.34,
+      "ate_rmse_m": 141.71,
+      "drift_pct": 20.813347541788943,
+      "passed_sih_budget": false
+    },
+    "AI Velocity-Aided UKF": {
+      "distance_m": 1000.98,
+      "final_error_m": 516.76,
+      "max_error_m": 516.76,
+      "ate_rmse_m": 400.81,
+      "drift_pct": 51.62543067110155,
+      "passed_sih_budget": false
+    },
+    "AI UKF + map": {
+      "distance_m": 1000.98,
+      "final_error_m": 502.24,
+      "max_error_m": 502.24,
+      "ate_rmse_m": 393.87,
+      "drift_pct": 50.174588115833075,
+      "passed_sih_budget": false
+    },
+    "AI UKF + residual": {
+      "distance_m": 1000.98,
+      "final_error_m": 602.54,
+      "max_error_m": 602.54,
+      "ate_rmse_m": 461.29,
+      "drift_pct": 60.1951742623202,
+      "passed_sih_budget": false
+    },
+    "Full engine": {
+      "distance_m": 1000.98,
+      "final_error_m": 592.37,
+      "max_error_m": 592.37,
+      "ate_rmse_m": 456.32,
+      "drift_pct": 59.179408131464676,
+      "passed_sih_budget": false
+    }
+  }
+}

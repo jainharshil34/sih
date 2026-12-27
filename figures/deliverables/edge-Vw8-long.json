@@ -1,0 +1,69 @@
+{
+  "drive": "S-Vw8",
+  "outage_start_s": 20,
+  "outage_duration_s": 127.0,
+  "reference": "Paired vehicle GNSS with simulated outage",
+  "input_sha256": {
+    "S-Vw8.csv": "00e6ff8ff5075ffcf25e9504c545158cd89f7a43a6159496dc7c2d4afe4aa654",
+    "V-Vw8.csv": "0b08f02c7568c47b79ae137f9811b6bead3d1550e60a0be496f7430b0fbb49de",
+    "map-Vw8.osm": "dc7b989df065e019f8958d0b8975ff38a7367cd0e36a28f3c54c856fbbe192cd"
+  },
+  "tiers": {
+    "inertial": {
+      "distance_m": 859.44,
+      "final_error_m": 670.09,
+      "max_error_m": 670.09,
+      "ate_rmse_m": 364.19,
+      "drift_pct": 77.96861819202519,
+      "passed_sih_budget": false,
+      "speed_mae_mps": 3.136312949101261,
+      "speed_bias_mps": -1.6157829200845824,
+      "course_mae_deg": 104.8475335923546,
+      "first_speed_error_mps": -2.3693465563944693,
+      "final_speed_error_mps": -1.123747072017891,
+      "map_match_frames": 0
+    },
+    "inertial_map": {
+      "distance_m": 859.44,
+      "final_error_m": 263.01,
+      "max_error_m": 263.01,
+      "ate_rmse_m": 138.71,
+      "drift_pct": 30.602593817819457,
+      "passed_sih_budget": false,
+      "speed_mae_mps": 3.101179121530919,
+      "speed_bias_mps": -1.5232337938246687,
+      "course_mae_deg": 88.51876525054865,
+      "first_speed_error_mps": -2.2795187209206853,
+      "final_speed_error_mps": -1.031189360633646,
+      "map_match_frames": 1271
+    },
+    "ai": {
+      "distance_m": 859.44,
+      "final_error_m": 1639.31,
+      "max_error_m": 1639.31,
+      "ate_rmse_m": 979.1,
+      "drift_pct": 190.74182404747427,
+      "passed_sih_budget": false,
+      "speed_mae_mps": 7.820009964049854,
+      "speed_bias_mps": 7.650798781255548,
+      "course_mae_deg": 104.8475335923546,
+      "first_speed_error_mps": -2.3693465563944693,
+      "final_speed_error_mps": 11.214234081781036,
+      "map_match_frames": 0
+    },
+    "ai_map": {
+      "distance_m": 859.44,
+      "final_error_m": 263.14,
+      "max_error_m": 263.14,
+      "ate_rmse_m": 138.82,
+      "drift_pct": 30.618133454265287,
+      "passed_sih_budget": false,
+      "speed_mae_mps": 7.818994067475024,
+      "speed_bias_mps": 7.656083322256915,
+      "course_mae_deg": 88.58165094089124,
+      "first_speed_error_mps": -2.2795187209206853,
+      "final_speed_error_mps": 11.214234081782166,
+      "map_match_frames": 1271
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "distance_m": 399.95,
+  "final_error_m": 37.79,
+  "max_error_m": 37.79,
+  "ate_rmse_m": 18.06,
+  "drift_pct": 9.448685360938766,
+  "passed_sih_budget": true,
+  "drive": "S-Vw12",
+  "outage_start_s": 20,
+  "outage_duration_s": 15.0,
+  "android_core_jvm": true,
+  "physical_phone": false,
+  "frames": 918,
+  "p95_host_inference_ms": 1.106,
+  "ai_outage_frames": 144,
+  "mapped_outage_frames": 144,
+  "speed_bias_mps": -2.4723092354672542,
+  "speed_mae_mps": 2.4723092354672542,
+  "course_mae_deg": 4.248589179326304,
+  "reference": "Paired vehicle GNSS; withheld during blackout"
+}
