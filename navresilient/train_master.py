@@ -1,276 +1,123 @@
-"""
-Master Multi-Drive AI Model Training & Evaluation Engine for SIH26168 (ISRO).
-
-Trains lightweight on-device neural models on real multi-drive IO-VNBD datasets:
-1. TCN Forward Velocity Regressor with heteroscedastic uncertainty (trained against ECU wheel speed).
-2. AI Residual Drift Compensator (1D-CNN) trained on multi-drive outage segments.
-3. Exports mobile runtime graphs (TorchScript, PyTorch 2.x export, LiteRT metadata).
-"""
+"""Train both navigation models with an explicit, drive-level holdout."""
 
 from __future__ import annotations
 
 import argparse
-import glob
-import math
-import os
-import time
-from typing import Dict, List, Tuple
+import hashlib
+import json
+from pathlib import Path
 
 import numpy as np
 import torch
-import torch.nn as nn
-import torch.optim as optim
+from safetensors.torch import save_file
 from torch.utils.data import DataLoader, TensorDataset
 
-import navresilient.dr as dr
-from navresilient.ai_fusion_residual import AIResidualDriftNet
-from navresilient.io_vnbd_loader import load_smartphone_drive, load_vehicle_drive
-from navresilient.models.export import export_model
+from navresilient.ai_fusion_residual import AIResidualDriftNet, build_residual_training_data, save_residual_checkpoint
+from navresilient.calibration import AutoCalibrator
+from navresilient.io_vnbd_loader import IO_VNBD_REVISION, load_smartphone_drive, load_vehicle_drive
 from navresilient.models.tcn_velocity import TCNVelocityNet
-from navresilient.velocity_estimator import LightweightVelocityNet, prepare_dataset
+from navresilient.velocity_estimator import prepare_dataset
 
 
-def discover_drive_pairs(dataset_root: str, max_drives: int = 12) -> List[Tuple[str, str, str]]:
-    """Find valid paired S-*.csv and V-*.csv files from IO-VNBD dataset."""
-    s_dir = os.path.join(dataset_root, "S-Dataset")
-    v_dir = os.path.join(dataset_root, "V-Dataset")
-
-    # If flat directory
-    if not os.path.exists(s_dir):
-        s_dir = dataset_root
-        v_dir = dataset_root
-
-    s_files = sorted(glob.glob(os.path.join(s_dir, "S-*.csv")))
-    pairs = []
-
-    # Priority drives with diverse dynamics (turns, highway, stop-and-go)
-    priority_ids = ["Vw12", "Vta10", "Vtb8", "Vw10", "Vw14a", "Vta14", "Vtb2", "Vw6", "Vta20", "Vtb4", "Vw8", "Vta7"]
-
-    # First add priority drives
-    for pid in priority_ids:
-        s_candidate = os.path.join(s_dir, f"S-{pid}.csv")
-        v_candidate = os.path.join(v_dir, f"V-{pid}.csv")
-        if os.path.exists(s_candidate) and os.path.exists(v_candidate):
-            pairs.append((s_candidate, v_candidate, pid))
-
-    # Then fill up to max_drives
-    for s_path in s_files:
-        if len(pairs) >= max_drives:
-            break
-        name = os.path.basename(s_path).replace("S-", "").replace(".csv", "")
-        if any(p[2] == name for p in pairs):
-            continue
-        v_path = os.path.join(v_dir, f"V-{name}.csv")
-        if os.path.exists(v_path) and os.path.getsize(s_path) < 5 * 1024 * 1024:  # < 5MB per drive for fast training
-            pairs.append((s_path, v_path, name))
-
-    return pairs
+def drive_paths(root, drive_id):
+    smartphone = root / "S-Dataset" if (root / "S-Dataset").is_dir() else root
+    vehicle = root / "V-Dataset" if (root / "V-Dataset").is_dir() else root
+    return smartphone / f"S-{drive_id}.csv", vehicle / f"V-{drive_id}.csv"
 
 
-def train_master_velocity_model(
-    pairs: List[Tuple[str, str, str]],
-    epochs: int = 30,
-    lr: float = 2e-3,
-    out_path: str = "artifacts/models/tcn_velocity.pt"
-) -> Dict[str, float]:
-    """Train TCN velocity model across multiple real IO-VNBD drives."""
-    all_X_train, all_Y_train = [], []
-    all_X_val, all_Y_val = [], []
+def velocity_data(paths):
+    s_path, v_path = paths
+    drive = load_smartphone_drive(s_path)
+    paired = v_path.is_file()
+    speed = load_vehicle_drive(v_path, sample_times=drive.t_s) if paired else drive.gps_speed_mps
+    warmup = drive.t_s < 10.0
+    if warmup.all() or warmup.sum() < 15:
+        raise ValueError("At least 10 seconds of calibration and subsequent samples are required")
+    cal = AutoCalibrator(fs=drive.fs)
+    cal.calibrate(drive.acc_raw[warmup], drive.gyro[warmup], drive.gps_speed_mps[warmup], drive.gps_course_rad[warmup])
+    acc, gyro = zip(*(cal.transform_to_vehicle_frame(a, w) for a, w in zip(drive.acc_raw[~warmup], drive.gyro[~warmup])))
+    x, y = prepare_dataset(np.array(acc), np.array(gyro), speed[~warmup], fs=drive.fs)
+    return x, y[:, None], "paired vehicle speed" if paired else "smartphone GNSS speed proxy"
 
-    print("\n" + "=" * 75)
-    print("  STEP 1: PREPARING MULTI-DRIVE IO-VNBD DATASET FOR VELOCITY ESTIMATOR")
-    print("=" * 75)
 
-    test_pair = pairs[0]  # S-Vw12 as primary test benchmark
-    train_pairs = pairs[1:]
-
-    for s_path, v_path, drive_id in train_pairs:
-        try:
-            drive = load_smartphone_drive(s_path)
-            v_speed = load_vehicle_drive(v_path)
-            v_speed = np.resize(v_speed, len(drive))
-
-            # Apply runtime calibration & denoising pipeline on raw phone IMU
-            from navresilient.calibration import AutoCalibrator
-            from navresilient.denoise import HybridIMUDenoiser
-            calibrator = AutoCalibrator(fs=drive.fs)
-            calibrator.calibrate(drive.acc_raw, drive.gyro, drive.gps_speed_mps, drive.gps_course_rad)
-            acc_v = np.array([calibrator.transform_to_vehicle_frame(a, w)[0] for a, w in zip(drive.acc_raw, drive.gyro)])
-            gyro_v = np.array([calibrator.transform_to_vehicle_frame(a, w)[1] for a, w in zip(drive.acc_raw, drive.gyro)])
-            
-            denoiser = HybridIMUDenoiser(fs=drive.fs)
-            acc_filt = np.array([denoiser.filter_frame(a)[0] for a in acc_v])
-
-            X, Y = prepare_dataset(acc_filt, gyro_v, v_speed, fs=drive.fs, win_s=2.0, hop_s=0.2)
-            if len(X) > 20:
-                all_X_train.append(X)
-                all_Y_train.append(Y)
-                print(f"  + Loaded Drive S-{drive_id}: {len(X)} windows (Duration: {drive.t_s[-1]:.1f}s)")
-        except Exception as e:
-            print(f"  - Skipped Drive S-{drive_id}: {e}")
-
-    # Validation on primary test drive (S-Vw12)
-    s_test, v_test, test_id = test_pair
-    drive_test = load_smartphone_drive(s_test)
-    v_test_spd = load_vehicle_drive(v_test)
-    v_test_spd = np.resize(v_test_spd, len(drive_test))
-    
-    cal_test = AutoCalibrator(fs=drive_test.fs)
-    cal_test.calibrate(drive_test.acc_raw, drive_test.gyro, drive_test.gps_speed_mps, drive_test.gps_course_rad)
-    acc_v_test = np.array([cal_test.transform_to_vehicle_frame(a, w)[0] for a, w in zip(drive_test.acc_raw, drive_test.gyro)])
-    gyro_v_test = np.array([cal_test.transform_to_vehicle_frame(a, w)[1] for a, w in zip(drive_test.acc_raw, drive_test.gyro)])
-    den_test = HybridIMUDenoiser(fs=drive_test.fs)
-    acc_filt_test = np.array([den_test.filter_frame(a)[0] for a in acc_v_test])
-    
-    X_val, Y_val = prepare_dataset(acc_filt_test, gyro_v_test, v_test_spd, fs=drive_test.fs, win_s=2.0, hop_s=0.2)
-
-    X_train = np.concatenate(all_X_train, axis=0)
-    Y_train = np.concatenate(all_Y_train, axis=0)
-
-    print(f"\nTotal Multi-Drive Dataset: {len(X_train)} Train Windows | {len(X_val)} Validation Windows (S-{test_id})")
-
-    train_ds = TensorDataset(torch.from_numpy(X_train), torch.from_numpy(Y_train).unsqueeze(1))
-    val_ds = TensorDataset(torch.from_numpy(X_val), torch.from_numpy(Y_val).unsqueeze(1))
-
-    train_loader = DataLoader(train_ds, batch_size=64, shuffle=True)
-    val_loader = DataLoader(val_ds, batch_size=128, shuffle=False)
-
-    model = TCNVelocityNet(in_channels=6, hidden_channels=32)
-    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
-
-    print("\n" + "=" * 75)
-    print(f"  TRAINING TCN VELOCITY ESTIMATOR ({sum(p.numel() for p in model.parameters()):,} parameters)")
-    print("=" * 75)
-
-    for epoch in range(1, epochs + 1):
-        model.train()
-        train_loss = 0.0
-        for bx, by in train_loader:
+def train(model, x, y, epochs, loss):
+    loader = DataLoader(TensorDataset(torch.from_numpy(x.astype(np.float32)), torch.from_numpy(y.astype(np.float32))),
+                        batch_size=64, shuffle=True)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.002)
+    for _ in range(epochs):
+        for bx, by in loader:
             optimizer.zero_grad()
-            pv, lv = model(bx)
-            loss = 0.5 * (torch.exp(-lv) * (by - pv) ** 2 + lv).mean()
-            loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            error = loss(model(bx), by)
+            error.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
-            train_loss += loss.item() * len(bx)
-        scheduler.step()
-
-        if epoch % 5 == 0 or epoch == epochs:
-            model.eval()
-            val_loss = 0.0
-            all_p, all_t = [], []
-            with torch.no_grad():
-                for bx, by in val_loader:
-                    pv, lv = model(bx)
-                    vloss = 0.5 * (torch.exp(-lv) * (by - pv) ** 2 + lv).mean()
-                    val_loss += vloss.item() * len(bx)
-                    all_p.extend(pv.cpu().numpy().ravel())
-                    all_t.extend(by.cpu().numpy().ravel())
-
-            mae = float(np.mean(np.abs(np.array(all_p) - np.array(all_t))))
-            rmse = float(np.sqrt(np.mean((np.array(all_p) - np.array(all_t)) ** 2)))
-            print(f"  Epoch [{epoch:02d}/{epochs}] | Train Loss: {train_loss/len(X_train):.3f} | Val MAE: {mae:.3f} m/s ({mae*3.6:.2f} km/h) | Val RMSE: {rmse:.3f} m/s")
-
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    torch.save(model.state_dict(), out_path)
-    print(f"\n[OK] Model successfully trained on IO-VNBD & saved to: {out_path}")
-
-    return {"val_mae_mps": mae, "val_rmse_mps": rmse, "val_mae_kmh": mae * 3.6}
+    return model.eval()
 
 
-def train_master_residual_net(
-    pairs: List[Tuple[str, str, str]],
-    epochs: int = 25,
-    out_path: str = "artifacts/models/ai_residual_net.pt"
-):
-    """Train AI Residual Drift Net on multi-drive outage segments."""
-    from navresilient.ai_fusion_residual import build_residual_training_data
+def fit_models(root, train_ids, test_id, output, epochs=25, seed=0):
+    if not train_ids or test_id in train_ids or len(set(train_ids)) != len(train_ids) or epochs < 1:
+        raise ValueError("Training and holdout drives must be distinct, and epochs must be positive")
+    train_ids = list(train_ids)
+    torch.manual_seed(seed)
+    torch.set_num_threads(1)
+    root, output = Path(root), Path(output)
+    training = [drive_paths(root, id_) for id_ in train_ids]
+    testing = drive_paths(root, test_id)
+    if {hashlib.sha256(s.read_bytes()).digest() for s, _ in training} & {hashlib.sha256(testing[0].read_bytes()).digest()}:
+        raise ValueError("The holdout recording duplicates a training recording")
 
-    print("\n" + "=" * 75)
-    print("  STEP 2: PREPARING MULTI-DRIVE DATA FOR AI RESIDUAL DRIFT COMPENSATOR")
-    print("=" * 75)
+    velocity_sets = [velocity_data(p) for p in training]
+    x, y = (np.concatenate([entry[i] for entry in velocity_sets]) for i in range(2))
+    xt, yt, test_label = velocity_data(testing)
+    if not len(x) or not len(xt):
+        raise ValueError("No eligible velocity windows")
+    velocity = train(TCNVelocityNet(), x, y, epochs,
+                     lambda out, label: (0.5 * ((label - out[0]).square() * torch.exp(-out[1]) + out[1])).mean())
+    with torch.inference_mode():
+        v_error = velocity(torch.from_numpy(xt.astype(np.float32)))[0].numpy() - yt
 
-    all_feat, all_targ = [], []
-    for s_path, v_path, drive_id in pairs[:6]:
-        try:
-            feat, targ = build_residual_training_data(s_path, v_path, window_len=10, outage_stride=25)
-            if len(feat) > 10:
-                all_feat.append(feat)
-                all_targ.append(targ)
-                print(f"  + Extracted Residual Outage Data from S-{drive_id}: {len(feat)} segments")
-        except Exception as e:
-            print(f"  - Skipped Residual Data for S-{drive_id}: {e}")
+    residual_sets = [build_residual_training_data(s, v) for s, v in training]
+    rx, ry = (np.concatenate([entry[i] for entry in residual_sets]) for i in range(2))
+    rxt, ryt = build_residual_training_data(*testing)
+    if not len(rx) or not len(rxt):
+        raise ValueError("No eligible residual windows")
+    mean = rx.mean(axis=(0, 2))
+    std = rx.std(axis=(0, 2)) + 1e-6
+    target_mean, target_std = ry.mean(axis=0), ry.std(axis=0) + 1e-6
+    normalize = lambda frames: (frames - mean[None, :, None]) / std[None, :, None]
+    residual = train(AIResidualDriftNet(), normalize(rx), (ry - target_mean) / target_std,
+                     epochs, torch.nn.functional.smooth_l1_loss)
+    with torch.inference_mode():
+        residual_error = residual(torch.from_numpy(normalize(rxt).astype(np.float32))).numpy() * target_std + target_mean - ryt
 
-    X_res = np.concatenate(all_feat, axis=0)
-    Y_res = np.concatenate(all_targ, axis=0)
-
-    # Calculate normalization parameters
-    f_mean = np.mean(X_res, axis=(0, 2), keepdims=True)  # (1, 8, 1)
-    f_std = np.std(X_res, axis=(0, 2), keepdims=True) + 1e-6
-    t_mean = np.mean(Y_res, axis=0, keepdims=True)     # (1, 3)
-    t_std = np.std(Y_res, axis=0, keepdims=True) + 1e-6
-
-    X_norm = (X_res - f_mean) / f_std
-    Y_norm = (Y_res - t_mean) / t_std
-
-    train_ds = TensorDataset(torch.from_numpy(X_norm.astype(np.float32)), torch.from_numpy(Y_norm.astype(np.float32)))
-    train_loader = DataLoader(train_ds, batch_size=32, shuffle=True)
-
-    net = AIResidualDriftNet(in_channels=8, window_size=10)
-    optimizer = optim.AdamW(net.parameters(), lr=1.5e-3, weight_decay=1e-4)
-    criterion = nn.SmoothL1Loss()
-
-    print(f"\n  TRAINING AI RESIDUAL DRIFT NET ({sum(p.numel() for p in net.parameters()):,} params) on {len(X_res)} samples...")
-
-    for epoch in range(1, epochs + 1):
-        net.train()
-        total_loss = 0.0
-        for bx, by in train_loader:
-            optimizer.zero_grad()
-            out = net(bx)
-            loss = criterion(out, by)
-            loss.backward()
-            optimizer.step()
-            total_loss += loss.item() * len(bx)
-
-        if epoch % 5 == 0 or epoch == epochs:
-            print(f"  Epoch [{epoch:02d}/{epochs}] | Smooth L1 Loss: {total_loss/len(X_res):.5f}")
-
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    checkpoint = {
-        "model_state_dict": net.state_dict(),
-        "feat_mean": f_mean.squeeze(),
-        "feat_std": f_std.squeeze(),
-        "target_mean": t_mean.squeeze(),
-        "target_std": t_std.squeeze(),
-        "max_z_thresh": 5.0,
-    }
-    torch.save(checkpoint, out_path)
-    print(f"[OK] Residual Drift Net and normalization statistics saved to: {out_path}\n")
+    output.mkdir(parents=True, exist_ok=True)
+    save_file(velocity.state_dict(), output / "tcn_velocity.safetensors")
+    save_residual_checkpoint({"model_state_dict": residual.state_dict(), "feat_mean": mean, "feat_std": std,
+                              "target_mean": target_mean, "target_std": target_std},
+                             output / "ai_residual_net.safetensors")
+    inputs = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for pair in training + [testing] for p in pair if p.is_file()}
+    report = {"dataset_revision": IO_VNBD_REVISION, "train_drives": train_ids, "held_out_drive": test_id,
+              "input_sha256": inputs, "seed": seed, "epochs": epochs,
+              "velocity_train_labels": {i: d[2] for i, d in zip(train_ids, velocity_sets)},
+              "velocity_test_label": test_label, "velocity_test_mae_mps": float(np.abs(v_error).mean()),
+              "velocity_test_rmse_mps": float(np.sqrt((v_error ** 2).mean())),
+              "residual_test_mae_dx_dy_dv": np.abs(residual_error).mean(axis=0).tolist(),
+              "model_sha256": {name: hashlib.sha256((output / name).read_bytes()).hexdigest()
+                               for name in ("tcn_velocity.safetensors", "ai_residual_net.safetensors")}}
+    (output / "training_report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    return report
 
 
 def main():
-    dataset_root = "IO-VNBD/Synchronised V abd S datasets/Uncategorised IOVNB Dataset"
-    if not os.path.exists(dataset_root):
-        dataset_root = "data/IO-VNBD"
-
-    pairs = discover_drive_pairs(dataset_root, max_drives=10)
-    print(f"Discovered {len(pairs)} synchronized IO-VNBD drive pairs for master training.")
-
-    # 1. Train Velocity Model
-    v_metrics = train_master_velocity_model(pairs, epochs=25, out_path="artifacts/models/tcn_velocity.pt")
-
-    # 2. Train AI Residual Model
-    train_master_residual_net(pairs, epochs=25, out_path="artifacts/models/ai_residual_net.pt")
-
-    # 3. Export Mobile & Edge Runtime Graphs
-    tcn_net = TCNVelocityNet()
-    export_model(tcn_net, out_dir="artifacts/models")
-
-    print("\n" + "=" * 75)
-    print("  ALL MODELS SUCCESSFULLY TRAINED & EXPORTED FROM REAL IO-VNBD DATASET!")
-    print("=" * 75 + "\n")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", default="data/IO-VNBD")
+    parser.add_argument("--train", nargs="+", required=True)
+    parser.add_argument("--holdout", required=True)
+    parser.add_argument("--epochs", type=int, default=25)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--out", default="artifacts/models")
+    args = parser.parse_args()
+    print(json.dumps(fit_models(args.data, args.train, args.holdout, args.out, args.epochs, args.seed), indent=2))
 
 
 if __name__ == "__main__":

@@ -12,7 +12,8 @@ Verified Dataset Specifications:
   * Accelerometer: m/s^2 (Includes specific force; GRAVITY X/Y/Z provided separately)
   * Gyroscope: rad/s (Body angular rates wx, wy, wz)
   * Vehicle Wheel Speed: rad/s (Requires rolling radius R = 0.303m for Ford Fiesta 195/55 R16)
-  * GPS Speed: km/h in raw header, converted to m/s during parsing
+  * Official IO-VNBD smartphone GPS speed values are m/s in verified pairs,
+    despite the raw header. Other recordings can declare km/h explicitly.
 """
 
 from __future__ import annotations
@@ -31,7 +32,8 @@ FS = 10.0
 GPS_FS = 1.0
 WHEEL_RADIUS_M = 0.303  # 195/55 R16 tire on Ford Fiesta Titanium
 
-_MEDIA_BASE_URL = "https://media.githubusercontent.com/media/onyekpeu/IO-VNBD/master/Synchronised%20V%20abd%20S%20datasets/Uncategorised%20IOVNB%20Dataset"
+IO_VNBD_REVISION = "6c8ec6fb94d87fc0cc08d37378bc89a0be239025"
+_MEDIA_BASE_URL = f"https://media.githubusercontent.com/media/onyekpeu/IO-VNBD/{IO_VNBD_REVISION}/Synchronised%20V%20abd%20S%20datasets/Uncategorised%20IOVNB%20Dataset"
 
 
 def download_iovnbd_drive(drive_id: str = "Vta10", out_dir: str = "data/IO-VNBD") -> Tuple[str, str]:
@@ -129,6 +131,9 @@ class ParsedDrive:
     y_north_m: np.ndarray
     mag: Optional[np.ndarray] = None  # (N, 3) uT magnetometer
     fs: float = FS
+    gnss_lat: Optional[np.ndarray] = None
+    gnss_lon: Optional[np.ndarray] = None
+    gnss_fresh: Optional[np.ndarray] = None
 
     def __len__(self) -> int:
         return len(self.t_s)
@@ -144,7 +149,7 @@ def latlon_to_enu(lat: np.ndarray, lon: np.ndarray) -> Tuple[np.ndarray, np.ndar
     return x, y
 
 
-def load_smartphone_drive(path: str, name: Optional[str] = None) -> ParsedDrive:
+def load_smartphone_drive(path: str, name: Optional[str] = None, *, gps_speed_unit: str = "m/s") -> ParsedDrive:
     """Load and parse an S-*.csv file from IO-VNBD."""
     df = pd.read_csv(path, low_memory=False, encoding="latin-1")
     col = _resolve_cols(list(df.columns), _S_KEYS)
@@ -162,7 +167,7 @@ def load_smartphone_drive(path: str, name: Optional[str] = None) -> ParsedDrive:
     t_raw = g("t_ms")
     if np.isfinite(t_raw).any():
         dt_median = float(np.nanmedian(np.diff(t_raw))) if len(t_raw) > 1 else 0.1
-        if dt_median > 5.0 or np.nanmax(t_raw) > 10000.0:
+        if "ms" in _norm(col["t_ms"]) or dt_median > 5.0:
             t_s = (t_raw - np.nanmin(t_raw)) / 1000.0
         else:
             t_s = t_raw - np.nanmin(t_raw)
@@ -175,20 +180,24 @@ def load_smartphone_drive(path: str, name: Optional[str] = None) -> ParsedDrive:
         raise ValueError(f"Insufficient valid data in {path}")
 
     sl = slice(int(np.argmax(ok)), len(ok) - int(np.argmax(ok[::-1])))
+    ts = t_s[sl]
+    if not np.isfinite(ts).all() or np.any(np.diff(ts) <= 0):
+        raise ValueError("Drive timestamps must be finite and strictly increasing")
+    if not np.isfinite(acc_raw[sl]).all() or not np.isfinite(gyro[sl]).all():
+        raise ValueError("Drive contains missing interior IMU samples")
 
     lat = pd.Series(lat).ffill().bfill().to_numpy()[sl]
     lon = pd.Series(lon).ffill().bfill().to_numpy()[sl]
-    raw_spd = g("gps_speed")[sl]
-    # In AndroSensor/smartphone datasets, GPS speed is recorded in m/s
-    spd = raw_spd if np.isfinite(raw_spd).any() else np.zeros_like(lat)
+    if gps_speed_unit not in ("m/s", "km/h"):
+        raise ValueError("gps_speed_unit must be m/s or km/h")
+    spd = pd.Series(g("gps_speed")[sl]).ffill().fillna(0).to_numpy() / (3.6 if gps_speed_unit == "km/h" else 1.0)
+    raw_lat, raw_lon = lat.copy(), lon.copy()
+    valid_gnss = np.isfinite(g("lat")[sl]) & np.isfinite(g("lon")[sl])
+    fresh = valid_gnss & np.r_[True, (np.diff(raw_lat) != 0) | (np.diff(raw_lon) != 0) | (np.diff(spd) != 0)]
 
     # If GPS lat/lon was held constant between discrete receiver fixes, interpolate smoothly
     change_idx = np.where((np.diff(lat) != 0) | (np.diff(lon) != 0))[0] + 1
     if len(change_idx) > 1:
-        if change_idx[0] > 0 and len(change_idx) >= 2:
-            dt_fresh = float(change_idx[1] - change_idx[0])
-            lat[0] = lat[change_idx[0]] - (lat[change_idx[1]] - lat[change_idx[0]]) * (float(change_idx[0]) / dt_fresh)
-            lon[0] = lon[change_idx[0]] - (lon[change_idx[1]] - lon[change_idx[0]]) * (float(change_idx[0]) / dt_fresh)
         full_anchors = np.unique(np.concatenate([[0], change_idx, [len(lat) - 1]]))
         t_idx = np.arange(len(lat))
         lat = np.interp(t_idx, full_anchors, lat[full_anchors])
@@ -197,15 +206,14 @@ def load_smartphone_drive(path: str, name: Optional[str] = None) -> ParsedDrive:
     x, y = latlon_to_enu(lat, lon)
     
     # Calculate Course Over Ground (COG) from ENU displacement
-    dx = np.gradient(x)
-    dy = np.gradient(y)
+    raw_x, raw_y = latlon_to_enu(raw_lat, raw_lon)
+    dx = np.diff(raw_x, prepend=raw_x[0])
+    dy = np.diff(raw_y, prepend=raw_y[0])
     crs_cog = np.arctan2(dx, dy)
     
-    raw_crs = np.radians(g("gps_course", 0.0)[sl])
-    if np.nanmax(np.abs(raw_crs)) < 1e-4 or np.nanstd(raw_crs) < 1e-4:
-        crs = crs_cog
-    else:
-        crs = np.where(spd > 0.8, crs_cog, raw_crs)
+    raw_crs = np.radians(g("gps_course")[sl])
+    causal_course = pd.Series(np.where((dx != 0) | (dy != 0), crs_cog, np.nan)).ffill().fillna(0).to_numpy()
+    crs = np.where(np.isfinite(raw_crs), raw_crs, causal_course)
 
     mag = np.column_stack([g("mx", 0.0), g("my", 0.0), g("mz", 0.0)])[sl]
 
@@ -222,21 +230,58 @@ def load_smartphone_drive(path: str, name: Optional[str] = None) -> ParsedDrive:
         gps_course_rad=crs,
         x_east_m=x,
         y_north_m=y,
-        mag=mag
+        mag=mag,
+        gnss_lat=raw_lat, gnss_lon=raw_lon, gnss_fresh=fresh,
+        fs=1.0 / float(np.median(np.diff(ts))),
     )
 
 
-def load_vehicle_drive(path: str) -> np.ndarray:
+def load_vehicle_drive(path: str, *, sample_times: Optional[np.ndarray] = None) -> np.ndarray:
     """Load wheel-speed supervision signal (m/s) from V-*.csv."""
     df = pd.read_csv(path, low_memory=False, encoding="latin-1")
     col = _resolve_cols(list(df.columns), _V_KEYS)
     ws = [c for k, c in col.items() if k.startswith("ws_")]
-    if len(ws) >= 2:
-        rad_s = df[ws].apply(pd.to_numeric, errors="coerce").to_numpy(float)
-        return np.nanmean(rad_s, axis=1) * WHEEL_RADIUS_M
     if "v_ind" in col:
-        return pd.to_numeric(df[col["v_ind"]], errors="coerce").to_numpy(float) / 3.6
-    raise ValueError(f"No wheel-speed columns in {path}")
+        speed = pd.to_numeric(df[col["v_ind"]], errors="coerce").to_numpy(float) / 3.6
+    elif len(ws) >= 2:
+        rad_s = df[ws].apply(pd.to_numeric, errors="coerce").to_numpy(float)
+        speed = np.nanmean(rad_s, axis=1) * WHEEL_RADIUS_M
+    else:
+        raise ValueError("No vehicle-speed labels")
+    if sample_times is None:
+        return speed
+    time_col = _resolve_cols(list(df.columns), {"time": [["time", "day"], ["timestamp"]]}).get("time")
+    if not time_col:
+        raise ValueError("Vehicle timestamps are required for alignment")
+    t = pd.to_numeric(df[time_col], errors="coerce").to_numpy(float)
+    t = t - t[0]
+    valid = np.isfinite(t) & np.isfinite(speed)
+    if valid.sum() < 2 or np.any(np.diff(t[valid]) <= 0):
+        raise ValueError("Vehicle time must increase")
+    return np.interp(sample_times, t[valid], speed[valid], left=np.nan, right=np.nan)
+
+
+def load_vehicle_gnss_reference(path, sample_times):
+    """Align paired vehicle GNSS (not CAN) to the synchronized drive's relative clock."""
+    df = pd.read_csv(path, low_memory=False, encoding="latin-1")
+    cols = _resolve_cols(list(df.columns), {
+        "time": [["time", "day"]], "lat": [["latitude"]], "lon": [["longitude"]],
+        "speed": [["velocity", "km/hr"]], "course": [["heading"]],
+    })
+    if len(cols) != 5:
+        raise ValueError("Paired reference is missing GNSS time, position, velocity or heading")
+    t, lat, lon, speed, heading = [pd.to_numeric(df[cols[key]], errors="coerce").to_numpy() for key in (
+        "time", "lat", "lon", "speed", "course")]
+    t = t - t[0]
+    if not all(np.isfinite(a).all() for a in (t, lat, lon, speed, heading)) or np.any(np.diff(t) <= 0):
+        raise ValueError("Paired reference requires finite, strictly ordered observations")
+    clock_tolerance = float(np.median(np.diff(t))) / 2
+    if sample_times[0] < t[0] - clock_tolerance or sample_times[-1] > t[-1] + clock_tolerance:
+        raise ValueError("Paired reference does not cover the smartphone recording")
+    reference = tuple(np.interp(sample_times, t, a) for a in (lat, lon))
+    preceding = np.clip(np.searchsorted(t, sample_times + 1e-8, side="right") - 1, 0, len(t) - 1)
+    aiding = (lat[preceding], lon[preceding], speed[preceding] / 3.6, np.radians(heading[preceding]))
+    return reference, aiding
 
 
 def inspect_dataset_stats(drive: ParsedDrive) -> dict:
@@ -265,7 +310,7 @@ def inspect_dataset_stats(drive: ParsedDrive) -> dict:
         "verified_units": {
             "accelerometer": "m/s^2 (specific force)",
             "gyroscope": "rad/s",
-            "gps_speed": "m/s (converted from km/h)",
+            "gps_speed": "m/s (canonical parsed units)",
             "wheel_speed": "rad/s (scaled by 0.303m radius)"
         }
     }

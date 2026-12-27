@@ -64,13 +64,16 @@ class DriftCorrectedState:
     speed_kmh: float
     heading_deg: float
     status: SystemStatus
-    drift_pct: float
+    drift_pct: Optional[float]  # Reserved for measured error when a reference exists.
     pos_uncertainty_1sigma_m: float
     is_stationary: bool
     pothole_detected: bool
     map_matched_lat: Optional[float] = None
     map_matched_lon: Optional[float] = None
     engine_latency_ms: float = 0.0
+    uncertainty_pct: Optional[float] = None
+    velocity_model_active: bool = False
+    residual_model_active: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -78,4 +81,4 @@ class DriftCorrectedState:
         return d
 
     def to_json(self) -> str:
-        return json.dumps(self.to_dict())
+        return json.dumps(self.to_dict(), allow_nan=False)

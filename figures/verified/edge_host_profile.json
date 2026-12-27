@@ -1,0 +1,37 @@
+{
+  "source": "Synthetic local JSON-line host profile, unpaced, no offline map",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "torch": "2.10.0+cpu",
+  "rates": [
+    {
+      "input_hz": 10,
+      "frames": 80,
+      "outputs": 80,
+      "dropped": 0,
+      "processing_throughput_hz": 236.91391145451513,
+      "budget_ms": 100.0,
+      "over_budget": 0,
+      "p95_ms": 6.436724978266284,
+      "max_ms": 8.147999993525445,
+      "model_flags": {
+        "velocity": true,
+        "residual": true
+      }
+    },
+    {
+      "input_hz": 200,
+      "frames": 1600,
+      "outputs": 1600,
+      "dropped": 0,
+      "processing_throughput_hz": 1355.7698586791932,
+      "budget_ms": 5.0,
+      "over_budget": 46,
+      "p95_ms": 1.1805000249296427,
+      "max_ms": 8.496000082232058,
+      "model_flags": {
+        "velocity": true,
+        "residual": true
+      }
+    }
+  ]
+}
