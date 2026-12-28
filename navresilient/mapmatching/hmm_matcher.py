@@ -98,7 +98,9 @@ class HMMMapMatcher:
             # If road is two-way, allow bearing in both directions
             d_head1 = abs((heading_rad - edge.bearing_rad + math.pi) % (2.0 * math.pi) - math.pi)
             if edge.one_way:
-                head_score = math.cos(d_head1) ** 2 if d_head1 < (math.pi / 2.0) else 0.001
+                if speed_mps > 2.0 and d_head1 >= math.pi / 2.0:
+                    continue
+                head_score = max(0.0, math.cos(d_head1)) ** 2
             else:
                 d_head2 = abs((heading_rad - (edge.bearing_rad + math.pi) + math.pi) % (2.0 * math.pi) - math.pi)
                 min_d = min(d_head1, d_head2)
@@ -142,9 +144,13 @@ class HMMMapMatcher:
 
         self.off_road_mode = False
 
+        candidates.sort(key=lambda candidate: candidate["emission"], reverse=True)
+        candidates = candidates[:8]
+
         # 2. Viterbi Transition Matrix with NetworkX Shortest Path (NHC)
         if self.prev_candidates and self.prev_raw_p is not None:
             dist_inertial = float(np.linalg.norm(raw_2d - self.prev_raw_p))
+            routes = {}
 
             for cand in candidates:
                 best_viterbi = 0.0
@@ -155,20 +161,20 @@ class HMMMapMatcher:
 
                     # Compute network topological distance
                     if prev_edge.edge_id == curr_edge.edge_id:
+                        if curr_edge.one_way and cand["frac"] < prev["frac"] - 0.02:
+                            continue
                         # Same segment
                         dist_network = float(np.linalg.norm(cand["proj"] - prev["proj"]))
                     else:
                         # Shortest path between endpoints
-                        try:
-                            dist_network = nx.shortest_path_length(
-                                self.loader.graph,
-                                source=prev_edge.v,
-                                target=curr_edge.u,
-                                weight="length"
-                            )
-                        except (nx.NetworkXNoPath, nx.NodeNotFound):
-                            # Topological disconnect or illegal U-turn / one-way violation
-                            dist_network = float(np.linalg.norm(cand["proj"] - prev["proj"])) * 3.0
+                        if prev_edge.v not in routes:
+                            routes[prev_edge.v] = nx.single_source_dijkstra_path_length(
+                                self.loader.graph, prev_edge.v,
+                                cutoff=dist_inertial + 2 * self.max_search_radius_m, weight="length")
+                        dist_network = routes[prev_edge.v].get(curr_edge.u)
+                        if dist_network is None:
+                            continue
+                        dist_network += (1.0 - prev["frac"]) * prev_edge.length_m + cand["frac"] * curr_edge.length_m
 
                     # Transition Probability: p(s_j | s_i)
                     delta_diff = abs(dist_inertial - dist_network)
@@ -178,7 +184,11 @@ class HMMMapMatcher:
                     if total_prob > best_viterbi:
                         best_viterbi = total_prob
 
-                cand["viterbi_prob"] = max(best_viterbi, cand["emission"] * 0.05)
+                cand["viterbi_prob"] = best_viterbi
+
+            max_prob = max(c["viterbi_prob"] for c in candidates)
+            for cand in candidates:
+                cand["viterbi_prob"] = cand["viterbi_prob"] / max_prob if max_prob else cand["emission"]
 
         # 3. Maximum A Posteriori Candidate Selection
         best_cand = max(candidates, key=lambda c: c["viterbi_prob"])

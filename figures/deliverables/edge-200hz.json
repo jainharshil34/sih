@@ -1,0 +1,19 @@
+{
+  "requested_input_hz": 200,
+  "scheduled_input_hz": 200.00000000004658,
+  "frames": 4000,
+  "positions": 4000,
+  "dropped": 0,
+  "deadline_ms": 5.0,
+  "late_positions": 127,
+  "schedule_to_position_p95_ms": 3.885740012628954,
+  "schedule_to_position_p99_ms": 6.582883007649796,
+  "submission_to_position_p95_ms": 2.6884450184297597,
+  "schedule_to_position_max_ms": 21.15449999109842,
+  "states": {
+    "GNSS_LOCKED": 200,
+    "GNSS_DENIED_INS": 3800
+  },
+  "source": "synthetic host playback",
+  "offline_map": true
+}

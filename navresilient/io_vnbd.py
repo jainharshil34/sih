@@ -193,7 +193,7 @@ def load_smartphone(path: str, name: str | None = None) -> Drive:
 
     lat, lon = pd.Series(lat).ffill().bfill().to_numpy()[sl], \
                pd.Series(lon).ffill().bfill().to_numpy()[sl]
-    spd = g("gps_speed")[sl] / 3.6                       # km/h -> m/s
+    spd = g("gps_speed")[sl]                             # Verified IO-VNBD smartphone values are m/s.
     crs = np.radians(g("gps_course", 0.0)[sl])
     nsat = g("n_sat", 0.0)[sl]
     x, y = _enu(lat, lon)

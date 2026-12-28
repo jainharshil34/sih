@@ -1,0 +1,69 @@
+{
+  "drive": "S-Vw8",
+  "outage_start_s": 20,
+  "outage_duration_s": 11.4,
+  "reference": "Paired vehicle GNSS with simulated outage",
+  "input_sha256": {
+    "S-Vw8.csv": "00e6ff8ff5075ffcf25e9504c545158cd89f7a43a6159496dc7c2d4afe4aa654",
+    "V-Vw8.csv": "0b08f02c7568c47b79ae137f9811b6bead3d1550e60a0be496f7430b0fbb49de",
+    "map-Vw8.osm": "dc7b989df065e019f8958d0b8975ff38a7367cd0e36a28f3c54c856fbbe192cd"
+  },
+  "tiers": {
+    "inertial": {
+      "distance_m": 50.13,
+      "final_error_m": 17.25,
+      "max_error_m": 19.5,
+      "ate_rmse_m": 15.12,
+      "drift_pct": 34.40398844437329,
+      "passed_sih_budget": false,
+      "speed_mae_mps": 2.0795214095524726,
+      "speed_bias_mps": 0.7456750861847364,
+      "course_mae_deg": 21.054922504172396,
+      "first_speed_error_mps": -2.3693465563944693,
+      "final_speed_error_mps": -1.29263596086252,
+      "map_match_frames": 0
+    },
+    "inertial_map": {
+      "distance_m": 50.13,
+      "final_error_m": 7.22,
+      "max_error_m": 10.46,
+      "ate_rmse_m": 7.33,
+      "drift_pct": 14.394743857998733,
+      "passed_sih_budget": false,
+      "speed_mae_mps": 2.0920186467370225,
+      "speed_bias_mps": 0.8381379132813123,
+      "course_mae_deg": 16.101717270899513,
+      "first_speed_error_mps": -2.2795187209206853,
+      "final_speed_error_mps": -1.200078249480229,
+      "map_match_frames": 115
+    },
+    "ai": {
+      "distance_m": 50.13,
+      "final_error_m": 83.44,
+      "max_error_m": 85.11,
+      "ate_rmse_m": 43.78,
+      "drift_pct": 166.45315363964275,
+      "passed_sih_budget": false,
+      "speed_mae_mps": 6.439589572538401,
+      "speed_bias_mps": 5.187291201894006,
+      "course_mae_deg": 21.054922504172396,
+      "first_speed_error_mps": -2.3693465563944693,
+      "final_speed_error_mps": 5.3056902343848895,
+      "map_match_frames": 0
+    },
+    "ai_map": {
+      "distance_m": 50.13,
+      "final_error_m": 7.15,
+      "max_error_m": 12.45,
+      "ate_rmse_m": 8.54,
+      "drift_pct": 14.254695448979913,
+      "passed_sih_budget": false,
+      "speed_mae_mps": 6.427666646818585,
+      "speed_bias_mps": 5.2450018079946155,
+      "course_mae_deg": 16.08939586276779,
+      "first_speed_error_mps": -2.2795187209206853,
+      "final_speed_error_mps": 5.315432938106828,
+      "map_match_frames": 115
+    }
+  }
+}

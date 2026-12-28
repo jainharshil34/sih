@@ -1,0 +1,87 @@
+{
+  "drive": "S-Vw12",
+  "outage_start_s": 20.0,
+  "outage_duration_s": 40.0,
+  "distance_travelled_m": 1013.98,
+  "sih_target_threshold_pct": 10.0,
+  "sih_benchmark_passed": false,
+  "seed": 0,
+  "reference": "Paired vehicle GNSS position proxy",
+  "aiding_input": "Paired vehicle GNSS replay at 1 Hz outside the blackout",
+  "reference_sha256": "f474667235581e514d44f371cc81039aacc6c0604669f552f127bdb8c60e370b",
+  "offline_map": "worcestershire.graphml.gz",
+  "input_sha256": "f69e0f39ab555fe954d219f87d8d552770d10f4b86ec0a8c27716ef119faff16",
+  "map_sha256": "387ac696f9afe24f21bd2f42c2436b1e7982008804939c9baee263c829ade79d",
+  "sample_rate_hz": 9.999999999999858,
+  "sample_count": 918,
+  "already_denied_at_outage_start": false,
+  "loss_detection_delay_s": 0.6000000000000014,
+  "recovery_delay_s": 2.1000000000000014,
+  "recovery_position_step_m": 2.4919938518160567,
+  "outage_map_matches": 401,
+  "full_engine_features": {
+    "offline_map_enabled": true,
+    "ai_velocity_requested": true,
+    "residual_requested": true
+  },
+  "p95_imu_step_ms": 8.8945,
+  "model_sha256": {
+    "tcn_velocity.safetensors": "829f3c0bc65872aa34bf3858af2c6a462bd9f159e00db106ea71bc86a1715335",
+    "ai_residual_net.safetensors": "f2aaad16c6c2d1d18d68409cf3093e3730d3d73c880a644162e5e655cc3e1cfc"
+  },
+  "processing_throughput_hz": 277.0328705226207,
+  "runtime_models": {
+    "velocity": true,
+    "residual": true
+  },
+  "results": {
+    "Raw IMU Double Integration": {
+      "distance_m": 1013.98,
+      "final_error_m": 373.78,
+      "max_error_m": 373.78,
+      "ate_rmse_m": 187.37,
+      "drift_pct": 36.862609620747854,
+      "passed_sih_budget": false
+    },
+    "Standard EKF/UKF (No AI)": {
+      "distance_m": 1013.98,
+      "final_error_m": 187.26,
+      "max_error_m": 187.26,
+      "ate_rmse_m": 109.9,
+      "drift_pct": 18.468181934008282,
+      "passed_sih_budget": false
+    },
+    "AI Velocity-Aided UKF": {
+      "distance_m": 1013.98,
+      "final_error_m": 191.87,
+      "max_error_m": 191.87,
+      "ate_rmse_m": 112.98,
+      "drift_pct": 18.92202334679804,
+      "passed_sih_budget": false
+    },
+    "AI UKF + map": {
+      "distance_m": 1013.98,
+      "final_error_m": 13.11,
+      "max_error_m": 26.17,
+      "ate_rmse_m": 14.93,
+      "drift_pct": 1.2924786012459581,
+      "passed_sih_budget": true
+    },
+    "AI UKF + residual": {
+      "distance_m": 1013.98,
+      "final_error_m": 307.12,
+      "max_error_m": 307.12,
+      "ate_rmse_m": 182.98,
+      "drift_pct": 30.288785506987878,
+      "passed_sih_budget": false
+    },
+    "Full engine": {
+      "distance_m": 1013.98,
+      "final_error_m": 211.42,
+      "max_error_m": 211.42,
+      "ate_rmse_m": 140.49,
+      "drift_pct": 20.850464005173684,
+      "passed_sih_budget": false
+    }
+  }
+}

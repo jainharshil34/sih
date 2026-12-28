@@ -76,7 +76,7 @@ def run_all_scenarios(out_dir: str = "figures") -> dict:
         raw_tier = res.get("Raw IMU Double Integration", {})
         ekf_tier = res.get("Standard EKF/UKF (No AI)", res.get("Standard EKF (No AI)", {}))
         ai_tier = res.get("AI Velocity-Aided UKF", res.get("NavResilient AI-ESEKF", {}))
-        mm_tier = res.get("NavResilient + Map-Matching", {})
+        mm_tier = res["Full engine"]
 
         sc_record = {
             "scenario": sc["name"],
@@ -90,7 +90,7 @@ def run_all_scenarios(out_dir: str = "figures") -> dict:
             "ai_esekf_final_error_m": ai_tier.get("final_error_m", 0.0),
             "map_matched_drift_pct": mm_tier.get("drift_pct", 0.0),
             "map_matched_final_error_m": mm_tier.get("final_error_m", 0.0),
-            "passed_sih_budget": ai_tier.get("drift_pct", 100.0) < 10.0
+            "passed_sih_budget": mm_tier["passed_sih_budget"],
         }
         report["scenarios"].append(sc_record)
 
@@ -111,7 +111,7 @@ def _plot_summary(report: dict, out_png: str):
     raw_drifts = [s["raw_imu_drift_pct"] for s in report["scenarios"]]
     kf_drifts = [s["standard_ekf_drift_pct"] for s in report["scenarios"]]
     ai_drifts = [s["ai_esekf_drift_pct"] for s in report["scenarios"]]
-    mm_drifts = [s["map_matched_drift_pct"] for s in report["scenarios"]]
+    mm_drifts = [s["map_matched_drift_pct"] if s["map_matched_drift_pct"] is not None else float("nan") for s in report["scenarios"]]
 
     x = np.arange(len(scenarios))
     width = 0.18

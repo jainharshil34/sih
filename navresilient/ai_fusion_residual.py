@@ -79,7 +79,7 @@ def build_residual_training_data(
     s_csv: str,
     v_csv: Optional[str] = None,
     window_len: int = 10,
-    outage_stride: int = 25
+    outage_stride: int = 250
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Extract realistic instantaneous per-step UKF residual drift targets.
     
@@ -107,7 +107,9 @@ def build_residual_training_data(
     ukf_v = np.zeros(n)
     ukf_head = np.zeros(n)
 
-    # Periodic synthetic GNSS outages (15-second windows)
+    # Leave GNSS recovery intervals between non-overlapping outages.
+    if outage_stride < 150:
+        raise ValueError("Residual training outage windows must not overlap")
     outage_mask = np.zeros(n, dtype=bool)
     for start_idx in range(40, n - 150, outage_stride):
         outage_mask[start_idx : start_idx + 150] = True
@@ -116,7 +118,8 @@ def build_residual_training_data(
         acc_fwd = float(drive.acc[i, 0])
         gyro_z = -float(drive.gyro[i, 2])
 
-        ukf.predict(acc_fwd, gyro_z, dt=0.1)
+        ukf.predict(acc_fwd if not outage_mask[i] else 0.0, gyro_z, dt=1.0 / drive.fs,
+                    use_accel_bias=not outage_mask[i])
 
         if not outage_mask[i]:
             ukf.update_gnss(gt_x[i], gt_y[i], sigma_pos=2.0, course_rad=gt_crs[i], speed_mps=gt_v[i])
@@ -148,7 +151,7 @@ def build_residual_training_data(
             feat[2, :] = ukf_v[w_idx]
             feat[3, :] = np.sin(ukf_head[w_idx])
             feat[4, :] = np.cos(ukf_head[w_idx])
-            feat[5, :] = drive.acc[w_idx, 0]
+            feat[5, :] = np.where(outage_mask[w_idx], 0.0, drive.acc[w_idx, 0])
             feat[6, :] = drive.acc[w_idx, 1]
             feat[7, :] = -drive.gyro[w_idx, 2]
 
@@ -170,7 +173,7 @@ def train_ai_residual_model(
     s_csv: str,
     v_csv: Optional[str] = None,
     epochs: int = 25,
-    save_path: str = "artifacts/models/ai_residual_net.pt"
+    save_path: str = "artifacts/models/ai_residual_net.safetensors"
 ) -> AIResidualDriftNet:
     """Train the AI Residual Drift Compensator with normalized data and saved statistics."""
     feats, targets = build_residual_training_data(s_csv, v_csv)
@@ -230,9 +233,18 @@ def train_ai_residual_model(
         "target_std": t_std.squeeze(),
         "max_z_thresh": 5.0,
     }
-    torch.save(checkpoint, save_path)
+    save_residual_checkpoint(checkpoint, save_path)
     print(f"  Model and normalization statistics saved to: {save_path}\n")
     return model
+
+
+def save_residual_checkpoint(checkpoint, path):
+    from safetensors.torch import save_file
+    tensors = {f"model.{k}": v.detach().cpu().contiguous() for k, v in checkpoint["model_state_dict"].items()}
+    for name in ("feat_mean", "feat_std", "target_mean", "target_std", "max_z_thresh"):
+        if name in checkpoint:
+            tensors[name] = torch.as_tensor(checkpoint[name], dtype=torch.float32).contiguous()
+    save_file(tensors, path)
 
 
 class AIResidualFusionEngine:
@@ -253,20 +265,19 @@ class AIResidualFusionEngine:
 
         if model_path and os.path.exists(model_path):
             try:
-                ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
-                if isinstance(ckpt, dict) and "model_state_dict" in ckpt:
-                    self.model.load_state_dict(ckpt["model_state_dict"])
-                    self.feat_mean = np.array(ckpt.get("feat_mean", self.feat_mean), dtype=np.float32)
-                    self.feat_std = np.array(ckpt.get("feat_std", self.feat_std), dtype=np.float32)
-                    self.target_mean = np.array(ckpt.get("target_mean", self.target_mean), dtype=np.float32)
-                    self.target_std = np.array(ckpt.get("target_std", self.target_std), dtype=np.float32)
-                    self.max_z_thresh = float(ckpt.get("max_z_thresh", 5.0))
-                else:
-                    self.model.load_state_dict(ckpt)
+                from safetensors.torch import load_file
+                ckpt = load_file(model_path, device="cpu")
+                self.model.load_state_dict({k[6:]: v for k, v in ckpt.items() if k.startswith("model.")})
+                for name, width in (("feat_mean", 8), ("feat_std", 8), ("target_mean", 3), ("target_std", 3)):
+                    arr = ckpt[name].numpy()
+                    if arr.shape != (width,) or not np.isfinite(arr).all() or (name.endswith("std") and (arr <= 0).any()):
+                        raise ValueError(f"Invalid checkpoint metadata: {name}")
+                    setattr(self, name, arr)
                 self.model.eval()
                 self.model_loaded = True
             except Exception as e:
-                print(f"[WARN] Failed to load residual model from {model_path}: {e}")
+                import logging
+                logging.getLogger(__name__).warning("Residual model unavailable: %s", type(e).__name__)
                 self.model_loaded = False
 
     @property
@@ -353,7 +364,7 @@ if __name__ == "__main__":
     parser.add_argument("--s-csv", default="data/IO-VNBD/S-Vw12.csv", help="Path to S-*.csv")
     parser.add_argument("--v-csv", default="data/IO-VNBD/V-Vw12.csv", help="Path to V-*.csv")
     parser.add_argument("--epochs", type=int, default=25, help="Training epochs")
-    parser.add_argument("--out", default="artifacts/models/ai_residual_net.pt", help="Output model path")
+    parser.add_argument("--out", default="artifacts/models/ai_residual_net.safetensors", help="Output model path")
     args = parser.parse_args()
 
     train_ai_residual_model(args.s_csv, args.v_csv, epochs=args.epochs, save_path=args.out)

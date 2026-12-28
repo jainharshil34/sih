@@ -93,12 +93,55 @@ class OSMGraphLoader:
             return False
         
         try:
-            self.graph = nx.read_graphml(filepath)
+            self.graph = nx.read_graphml(filepath, force_multigraph=True)
             self._rebuild_edges_from_networkx()
             return True
         except Exception as e:
             print(f"[OSMGraphLoader] Error reading {filepath}: {e}")
             return False
+
+    def load_from_osm(self, filepath: str) -> None:
+        """Load a local OSM road snapshot while retaining segment geometry and direction."""
+        import xml.etree.ElementTree as ET
+
+        if os.path.getsize(filepath) > 32 * 1024 * 1024:
+            raise ValueError("OSM snapshot exceeds the supported area size")
+        root = ET.parse(filepath).getroot()
+        if root.tag != "osm" or root.find("remark") is not None:
+            raise ValueError("Invalid or incomplete OSM snapshot")
+        nodes = {n.attrib["id"]: (float(n.attrib["lon"]), float(n.attrib["lat"])) for n in root.iter("node")}
+        graph = nx.MultiDiGraph()
+        roads = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "service"}
+        for way in root.iter("way"):
+            tags = {t.attrib["k"]: t.attrib["v"] for t in way.iter("tag")}
+            kind = tags.get("highway", "")
+            if kind.removesuffix("_link") not in roads or tags.get("access") in {"private", "no"}:
+                continue
+            refs = [n.attrib["ref"] for n in way.iter("nd")]
+            oneway = tags.get("oneway", "yes" if kind == "motorway" or tags.get("junction") == "roundabout" else "no")
+            if oneway == "-1":
+                refs.reverse()
+            directed = oneway in {"yes", "true", "1", "-1"}
+            for u, v in zip(refs, refs[1:]):
+                if u not in nodes or v not in nodes or u == v:
+                    continue
+                for node in (u, v):
+                    graph.add_node(node, x=nodes[node][0], y=nodes[node][1])
+                p, q = [np.array(self.latlon_to_enu(nodes[n][1], nodes[n][0])) for n in (u, v)]
+                attrs = dict(length=float(np.linalg.norm(q - p)), oneway=directed, name=tags.get("name", kind), highway=kind)
+                graph.add_edge(u, v, **attrs)
+                if not directed:
+                    graph.add_edge(v, u, **attrs)
+        self.graph = graph
+        self._rebuild_edges_from_networkx()
+
+    def load_snapshot(self, filepath: str) -> None:
+        if str(filepath).lower().endswith('.osm'):
+            self.load_from_osm(filepath)
+        elif not self.load_from_graphml(filepath):
+            raise ValueError('Unable to load offline road graph')
+        if not self.edges:
+            raise ValueError('Offline road graph has no usable edges')
 
     def save_to_graphml(self, filepath: str):
         """Save road network to GraphML format."""
@@ -131,7 +174,7 @@ class OSMGraphLoader:
                 continue
 
             bearing = float(math.atan2(diff[0], diff[1]))
-            one_way = bool(data.get("oneway", False))
+            one_way = str(data.get("oneway", False)).lower() in {"true", "yes", "1", "-1"}
             name = str(data.get("name", "road"))
             highway = str(data.get("highway", "primary"))
 

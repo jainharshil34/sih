@@ -13,7 +13,7 @@ import {
   Sparkles
 } from 'lucide-react';
 
-export default function PipelineDiagram({ isStreaming, latencyMs, speedKmh }) {
+export default function PipelineDiagram({ latencyMs }) {
   const [hoveredStage, setHoveredStage] = useState(null);
 
   const stages = [
@@ -26,7 +26,7 @@ export default function PipelineDiagram({ isStreaming, latencyMs, speedKmh }) {
       borderColor: 'border-blue-200 hover:border-blue-400',
       bgGradient: 'bg-blue-50/50',
       activeColor: '#2563eb',
-      latency: '0.05 ms',
+
       math: 'a_{raw} = [a_x, a_y, a_z]^T, \\; \\omega_{raw} = [\\omega_x, \\omega_y, \\omega_z]^T',
       details: 'Accepts raw 6-DoF specific force and angular velocity from smartphone MEMS sensors or edge telematics hardware over TCP/UDP/Stdio.'
     },
@@ -39,7 +39,7 @@ export default function PipelineDiagram({ isStreaming, latencyMs, speedKmh }) {
       borderColor: 'border-cyan-200 hover:border-cyan-400',
       bgGradient: 'bg-cyan-50/50',
       activeColor: '#0891b2',
-      latency: '0.12 ms',
+
       math: 'R_{mount} = R_z(\\psi_{align}) \\cdot R_y(\\theta) \\cdot R_x(\\phi)',
       details: 'Estimates arbitrary phone tilt (pitch/roll from gravity vector) and yaw heading offset from initial acceleration correlation without manual alignment.'
     },
@@ -52,7 +52,7 @@ export default function PipelineDiagram({ isStreaming, latencyMs, speedKmh }) {
       borderColor: 'border-teal-200 hover:border-teal-400',
       bgGradient: 'bg-teal-50/50',
       activeColor: '#0d9488',
-      latency: '0.18 ms',
+
       math: 'H(s) = \\frac{1}{1 + \\sqrt{2}(s/\\omega_c) + (s/\\omega_c)^2}, \\; f_c = 2.5\\text{ Hz}',
       details: 'Separates low-frequency vehicle kinematics from high-frequency (15-40 Hz) engine vibration, pothole shocks (>30 m/s²), and handling noise.'
     },
@@ -65,33 +65,33 @@ export default function PipelineDiagram({ isStreaming, latencyMs, speedKmh }) {
       borderColor: 'border-purple-200 hover:border-purple-400',
       bgGradient: 'bg-purple-50/50',
       activeColor: '#7c3aed',
-      latency: '0.68 ms',
+
       math: '\\hat{v}_x, \\; \\log \\sigma_v^2 = f_{TCN}(W_{imu}), \\; W \\in \\mathbb{R}^{6 \\times 20}',
       details: 'Regresses forward speed and aleatoric uncertainty from 2.0s IMU windows, trained on IO-VNBD dataset ECU wheel speeds (MAE: 0.709 m/s).'
     },
     {
       id: 'stage-ukf',
       name: '5. UKF + AI Residuals',
-      subtitle: '15-State Merwe Fusion',
+      subtitle: 'Six-state UKF',
       icon: Workflow,
       color: 'from-purple-500 to-fuchsia-600',
       borderColor: 'border-fuchsia-200 hover:border-fuchsia-400',
       bgGradient: 'bg-fuchsia-50/50',
       activeColor: '#9333ea',
-      latency: '1.45 ms',
+
       math: '\\mathbf{x}_{k} = f(\\mathbf{x}_{k-1}, \\mathbf{u}_k) - \\Delta \\mathbf{x}_{residual}^{AI}',
       details: 'FilterPy Unscented Kalman Filter fusing IMU kinematics, AI velocity, and dynamic covariance propagation with 1D-CNN residual drift cancellation.'
     },
     {
       id: 'stage-hmm',
       name: '6. HMM Map Matcher',
-      subtitle: 'Offline OSM Road Graph',
+      subtitle: 'Offline road graph when configured',
       icon: MapPin,
       color: 'from-emerald-500 to-green-600',
       borderColor: 'border-emerald-200 hover:border-emerald-400',
       bgGradient: 'bg-emerald-50/50',
       activeColor: '#059669',
-      latency: '1.34 ms',
+
       math: 'P(r_t | z_t) \\propto \\exp\\left(-\\frac{d(z_t, r_t)^2}{2\\sigma_z^2}\\right) \\cdot \\cos(\\Delta \\theta)',
       details: 'Non-Holonomic Viterbi map matching on KD-Tree indexed OSM graph with graceful off-road / underground parking structure fallback.'
     },
@@ -104,9 +104,9 @@ export default function PipelineDiagram({ isStreaming, latencyMs, speedKmh }) {
       borderColor: 'border-amber-200 hover:border-amber-400',
       bgGradient: 'bg-amber-50/50',
       activeColor: '#d97706',
-      latency: '0.02 ms',
+
       math: '\\text{Emits: } (\\text{lat}, \\text{lon}, v, \\theta, \\text{drift\\%}, \\sigma_{pos})',
-      details: 'Delivered to Engineer B mobile app or edge telematics dashboard at 10-200 Hz with zero step jumps across satellite outages.'
+      details: 'Delivered to Engineer B mobile app or edge telematics dashboard through the edge output interface.'
     }
   ];
 
@@ -122,7 +122,7 @@ export default function PipelineDiagram({ isStreaming, latencyMs, speedKmh }) {
             </h2>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Data flows end-to-end through 7 high-performance stages in &lt; 3.8 ms (P95: 4.1 ms)
+            Navigation engine processing stages
           </p>
         </div>
 
@@ -130,7 +130,7 @@ export default function PipelineDiagram({ isStreaming, latencyMs, speedKmh }) {
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-xs font-mono text-sky-700">
             <Clock className="w-3.5 h-3.5 text-sky-600" />
             <span>TOTAL LATENCY: </span>
-            <span className="font-bold text-sky-800">3.84 ms / step</span>
+            <span className="font-bold text-sky-800">{Number.isFinite(latencyMs) ? `${latencyMs.toFixed(2)} ms benchmark p95` : 'No benchmark latency loaded'}</span>
           </div>
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-mono text-emerald-700">
             <CheckCircle className="w-3.5 h-3.5" />
@@ -159,9 +159,6 @@ export default function PipelineDiagram({ isStreaming, latencyMs, speedKmh }) {
                 <div className={`p-2 rounded-lg bg-gradient-to-br ${stage.color} text-white shadow-xs`}>
                   <Icon className="w-4 h-4" />
                 </div>
-                <span className="text-[10px] font-mono font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">
-                  {stage.latency}
-                </span>
               </div>
 
               <h4 className="text-xs font-bold text-slate-900 relative z-10 leading-tight">

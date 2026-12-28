@@ -105,7 +105,7 @@ if TORCH_AVAILABLE:
 def extract_imu_windows(acc_v: np.ndarray, gyro_v: np.ndarray, fs: float,
                         win_s: float = 2.0, hop_s: float = 0.1) -> Tuple[np.ndarray, np.ndarray]:
     """Create rolling window slices (N, 6, L) and end indices."""
-    win_len = int(win_s * fs)
+    win_len = round(win_s * fs)
     hop_len = max(1, int(hop_s * fs))
     imu = np.column_stack([acc_v, gyro_v])  # (T, 6)
     n_samples = len(imu)
@@ -144,8 +144,7 @@ class TCNVelocity:
         if model_path is None:
             # Check default locations for pre-trained weights
             for cand in [
-                os.path.join(os.path.dirname(__file__), "../../artifacts/models/tcn_velocity.pt"),
-                "artifacts/models/tcn_velocity.pt",
+                os.path.join(os.path.dirname(__file__), "../../artifacts/models/tcn_velocity.safetensors"),
             ]:
                 if os.path.exists(cand):
                     model_path = cand
@@ -153,7 +152,8 @@ class TCNVelocity:
 
         if model_path and os.path.exists(model_path) and TORCH_AVAILABLE and self.model is not None:
             try:
-                state_dict = torch.load(model_path, map_location=self.device)
+                from safetensors.torch import load_file
+                state_dict = load_file(model_path, device=str(self.device))
                 self.model.load_state_dict(state_dict)
                 self.model.eval()
                 self.is_fitted = True
@@ -314,7 +314,8 @@ class TCNVelocity:
                     tx = torch.from_numpy(X_w).float().to(self.device)
                     pv, lv = self.model(tx)
                     v_arr = np.maximum(pv.squeeze(-1).cpu().numpy(), 0.0)
-                    var_arr = np.maximum(np.exp(lv.squeeze(-1).cpu().numpy()), 0.01)
+                    variance_floor = 0.01 if getattr(self, "adapted", False) else 0.05
+                    var_arr = np.maximum(np.exp(lv.squeeze(-1).cpu().numpy()), variance_floor)
 
                     if getattr(self, "adapted", False):
                         v_arr = np.clip(self.scale_alpha * v_arr + self.bias_beta, 0.0, self.max_observed_speed)
@@ -344,7 +345,8 @@ class TCNVelocity:
                 ]))
             F = np.asarray(feats, dtype=np.float32)
             Fs = np.column_stack([(F - self.feature_mu) / self.feature_sd, np.ones(len(F))])
-            v_arr = np.clip(Fs @ self.ridge_w, 0.0, self.max_observed_speed)
+            speed_limit = self.max_observed_speed if getattr(self, "adapted", False) else np.inf
+            v_arr = np.clip(Fs @ self.ridge_w, 0.0, speed_limit)
             var_arr = np.full(len(v_arr), 0.20, dtype=np.float32)
 
             out_v = np.full(n_out, np.nan)

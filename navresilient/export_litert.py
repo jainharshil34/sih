@@ -21,16 +21,18 @@ import torch
 from .velocity_estimator import LightweightVelocityNet
 
 
-def export_and_benchmark(model_weights_path: str = "artifacts/models/tcn_velocity.pt",
-                         out_dir: str = "artifacts/models",
+def export_and_benchmark(model_weights_path: str = "artifacts/models/tcn_velocity.safetensors",
+                         out_dir: str = "build/model-export",
                          input_shape: Tuple[int, int, int] = (1, 6, 20),
                          benchmark_iters: int = 500) -> Dict[str, any]:
+    if benchmark_iters < 1:
+        raise ValueError('benchmark_iters must be positive')
     os.makedirs(out_dir, exist_ok=True)
 
     # 1. Instantiate and load model
     model = LightweightVelocityNet()
-    if os.path.exists(model_weights_path):
-        model.load_state_dict(torch.load(model_weights_path, map_location="cpu", weights_only=True))
+    from safetensors.torch import load_file
+    model.load_state_dict(load_file(model_weights_path, device="cpu"))
     model.eval()
 
     sample_input = torch.randn(*input_shape, dtype=torch.float32)
@@ -41,6 +43,7 @@ def export_and_benchmark(model_weights_path: str = "artifacts/models/tcn_velocit
     ts_path = os.path.join(out_dir, "tcn_velocity_mobile.pt")
     try:
         ts_model = torch.jit.trace(model, sample_input)
+        torch.testing.assert_close(ts_model(sample_input), model(sample_input))
         ts_model.save(ts_path)
         exported_artifacts["torchscript"] = {
             "path": ts_path,
@@ -117,6 +120,7 @@ def export_and_benchmark(model_weights_path: str = "artifacts/models/tcn_velocit
     budget_200hz_ms = 5.0   # 200 Hz edge FOG budget
 
     report = {
+        "scope": "Eager velocity model on the current host; excludes sensor processing, fusion, mapping, and transmission",
         "model_name": "LightweightVelocityNet (TCN / 1D-CNN)",
         "input_tensor_shape": list(input_shape),
         "input_sample_rate_hz": 10.0,
@@ -146,13 +150,13 @@ def export_and_benchmark(model_weights_path: str = "artifacts/models/tcn_velocit
         json.dump(report, f, indent=2)
 
     print("\n" + "=" * 75)
-    print("  ON-DEVICE INFERENCE BENCHMARK REPORT (SIH26168)")
+    print("  HOST-SIDE VELOCITY MODEL INFERENCE BENCHMARK")
     print("=" * 75)
     print(f"  Mean Latency:        {mean_lat:.4f} ms per step")
     print(f"  P95 Latency:         {p95_lat:.4f} ms per step")
     print(f"  Throughput:          {throughput_hz:,.1f} steps/second (Hz)")
-    print(f"  10 Hz Smartphone:    PASS (Headroom: {report['budget_compliance']['headroom_multiplier_10hz']}x faster than real-time)")
-    print(f"  200 Hz Edge Engine:  PASS ({p95_lat:.2f} ms < 5.0 ms ceiling)")
+    print(f"  P95 under 100 ms host budget: {p95_lat < budget_10hz_ms}")
+    print(f"  P95 under 5 ms host budget:   {p95_lat < budget_200hz_ms}")
     print(f"  Report Saved:        {report_path}")
     print("=" * 75 + "\n")
 
@@ -161,8 +165,8 @@ def export_and_benchmark(model_weights_path: str = "artifacts/models/tcn_velocit
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--weights", default="artifacts/models/tcn_velocity.pt")
-    p.add_argument("--out-dir", default="artifacts/models")
+    p.add_argument("--weights", default="artifacts/models/tcn_velocity.safetensors")
+    p.add_argument("--out-dir", default="build/model-export")
     p.add_argument("--iters", type=int, default=500)
     a = p.parse_args()
 

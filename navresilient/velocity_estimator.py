@@ -31,7 +31,7 @@ LightweightVelocityNet = TCNVelocityNet
 def prepare_dataset(acc_v: np.ndarray, gyro_v: np.ndarray, speed_target: np.ndarray,
                     fs: float = 10.0, win_s: float = 2.0, hop_s: float = 0.1) -> Tuple[np.ndarray, np.ndarray]:
     """Slice IMU streams into overlapping sliding windows (N, 6, L)."""
-    win_len = int(win_s * fs)
+    win_len = round(win_s * fs)
     hop_len = max(1, int(hop_s * fs))
     imu = np.column_stack([acc_v, gyro_v]).astype(np.float32)
 
@@ -48,26 +48,23 @@ def prepare_dataset(acc_v: np.ndarray, gyro_v: np.ndarray, speed_target: np.ndar
 
 def train_velocity_estimator(s_csv: str, v_csv: Optional[str] = None,
                              epochs: int = 35, lr: float = 1.5e-3,
-                             out_model_path: str = "artifacts/models/tcn_velocity.pt") -> Dict[str, float]:
+                             out_model_path: str = "artifacts/models/tcn_velocity.safetensors") -> Dict[str, float]:
     """Train and validate velocity estimator, reporting MAE and RMSE against ground truth."""
     drive = load_smartphone_drive(s_csv)
     
     if v_csv and os.path.exists(v_csv):
-        target_speed = load_vehicle_drive(v_csv)
-        target_speed = np.resize(target_speed, len(drive))
+        target_speed = load_vehicle_drive(v_csv, sample_times=drive.t_s)
         label_name = "Vehicle ECU Wheel Speed"
     else:
         target_speed = drive.gps_speed_mps
         label_name = "GNSS Speed Profile"
 
     # Extract windowed dataset
-    X, Y = prepare_dataset(drive.acc, drive.gyro, target_speed, fs=drive.fs)
-
-    # 80/20 Train/Validation Split
-    n_samples = len(X)
-    split_idx = int(0.8 * n_samples)
-    X_train, Y_train = X[:split_idx], Y[:split_idx]
-    X_val, Y_val = X[split_idx:], Y[split_idx:]
+    split_idx = int(0.8 * len(drive))
+    X_train, Y_train = prepare_dataset(drive.acc[:split_idx], drive.gyro[:split_idx], target_speed[:split_idx], fs=drive.fs)
+    X_val, Y_val = prepare_dataset(drive.acc[split_idx:], drive.gyro[split_idx:], target_speed[split_idx:], fs=drive.fs)
+    if not len(X_train) or not len(X_val):
+        raise ValueError("Both time blocks require at least one complete labelled window")
 
     train_ds = torch.utils.data.TensorDataset(torch.from_numpy(X_train), torch.from_numpy(Y_train).unsqueeze(1))
     val_ds = torch.utils.data.TensorDataset(torch.from_numpy(X_val), torch.from_numpy(Y_val).unsqueeze(1))
@@ -122,7 +119,8 @@ def train_velocity_estimator(s_csv: str, v_csv: Optional[str] = None,
     r2 = float(1.0 - (ss_res / (ss_tot + 1e-8)))
 
     os.makedirs(os.path.dirname(os.path.abspath(out_model_path)), exist_ok=True)
-    torch.save(model.state_dict(), out_model_path)
+    from safetensors.torch import save_file
+    save_file(model.state_dict(), out_model_path)
 
     metrics = {
         "dataset": drive.name,

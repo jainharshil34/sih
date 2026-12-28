@@ -33,11 +33,11 @@ def fx_vehicle_ukf(x: np.ndarray, dt: float, u: np.ndarray) -> np.ndarray:
         u[1]: yaw rate (rad/s)
     """
     px, py, v, psi, b_a, b_g = x
-    a_raw, w_raw = u
+    a_raw, w_raw = u[:2]
 
     # Unbiased physical signals
-    a_fwd = a_raw - b_a
-    w_yaw = w_raw - b_g
+    a_fwd = a_raw - (b_a if len(u) < 3 or u[2] else 0.0)
+    w_yaw = w_raw - (b_g if len(u) < 4 or u[3] else 0.0)
 
     # Update heading (continuous radians)
     new_psi = float(psi + w_yaw * dt)
@@ -72,11 +72,11 @@ def robust_cholesky(P: np.ndarray) -> np.ndarray:
     """Robust matrix square root with positive eigenvalue floor."""
     P_sym = 0.5 * (P + P.T)
     try:
-        return np.linalg.cholesky(P_sym)
-    except (np.linalg.LinAlgError, Exception):
+        return np.linalg.cholesky(P_sym).T
+    except np.linalg.LinAlgError:
         eigvals, eigvecs = np.linalg.eigh(P_sym)
         eigvals = np.maximum(eigvals, 1e-6)
-        return eigvecs @ np.diag(np.sqrt(eigvals))
+        return np.linalg.cholesky((eigvecs * eigvals) @ eigvecs.T).T
 
 
 class NavResilientUKF:
@@ -177,10 +177,11 @@ class NavResilientUKF:
         """1-sigma position standard deviation in meters."""
         return float(math.sqrt(max(0.0, self.ukf.P[0, 0] + self.ukf.P[1, 1])))
 
-    def predict(self, acc_fwd: float, gyro_z: float, dt: Optional[float] = None):
+    def predict(self, acc_fwd: float, gyro_z: float, dt: Optional[float] = None, *,
+                use_accel_bias: bool = True, use_gyro_bias: bool = True):
         """High-rate prediction step driven by IMU measurements."""
         actual_dt = dt if dt is not None else self.dt
-        u = np.array([acc_fwd, gyro_z], dtype=float)
+        u = np.array([acc_fwd, gyro_z, use_accel_bias, use_gyro_bias], dtype=float)
         
         # During outage, gently expand Q to reflect cumulative unmodeled drift
         if not self.is_gnss_available:
@@ -193,6 +194,7 @@ class NavResilientUKF:
         # Enforce positive definiteness before sigma point generation
         self.ukf.P = 0.5 * (self.ukf.P + self.ukf.P.T) + np.eye(self.dim_x) * 1e-5
         self.ukf.predict(dt=actual_dt, u=u)
+        self.ukf.x[2] = max(0.0, self.ukf.x[2])
         self.ukf.P = 0.5 * (self.ukf.P + self.ukf.P.T) + np.eye(self.dim_x) * 1e-5
 
     def update_gnss(
@@ -207,17 +209,14 @@ class NavResilientUKF:
         z = np.array([pos_east, pos_north], dtype=float)
         
         # Smooth handoff on GNSS re-acquisition after outage
-        if not self.is_gnss_available:
-            self.is_gnss_available = True
-            self.smooth_handoff_steps = self.handoff_window_steps
-            self.outage_duration_s = 0.0
+        recovering = not self.is_gnss_available
+        handoff_steps = self.handoff_window_steps if recovering else self.smooth_handoff_steps
 
         # Adjust measurement noise during smooth handoff to prevent jarring step jumps
         effective_sigma = sigma_pos
-        if self.smooth_handoff_steps > 0:
-            weight = self.smooth_handoff_steps / self.handoff_window_steps
+        if handoff_steps > 0:
+            weight = handoff_steps / self.handoff_window_steps
             effective_sigma = sigma_pos * (1.0 + 3.0 * weight)
-            self.smooth_handoff_steps -= 1
 
         R = np.eye(2) * (effective_sigma ** 2)
 
@@ -227,27 +226,29 @@ class NavResilientUKF:
         S = self.ukf.P[:2, :2] + R
         try:
             d2 = float(innov.T @ np.linalg.inv(S) @ innov)
-            if d2 > 150.0 and self.smooth_handoff_steps == 0:
+            if not math.isfinite(d2) or d2 > 150.0:
                 # Extreme multipath outlier (> 12-sigma) - reject
                 return False
         except np.linalg.LinAlgError:
-            pass
+            return False
 
-        self.ukf.update(z, R=R, hx=hx_pos)
+        self._update(z, R, hx_pos)
+        self.is_gnss_available = True
+        self.outage_duration_s = 0.0
+        self.smooth_handoff_steps = max(0, handoff_steps - 1)
 
         # Fuse GNSS Speed update
         if speed_mps is not None and speed_mps > 0.5:
             z_spd = np.array([float(speed_mps)])
             R_spd = np.array([[0.25 ** 2]])
-            self.ukf.update(z_spd, R=R_spd, hx=hx_speed)
+            self._update(z_spd, R_spd, hx_speed)
 
         # Fuse GNSS Heading / Course update to learn gyro bias and constrain attitude
         if course_rad is not None and self.forward_speed > 1.5:
             d_head = (course_rad - self.ukf.x[3] + math.pi) % (2.0 * math.pi) - math.pi
             z_head = np.array([self.ukf.x[3] + d_head])
             R_head = np.array([[0.05 ** 2]])
-            self.ukf.update(z_head, R=R_head, hx=hx_heading)
-            self.ukf.x[3] = self.ukf.x[3] % (2.0 * math.pi)
+            self._update(z_head, R_head, hx_heading)
 
         return True
 
@@ -255,17 +256,25 @@ class NavResilientUKF:
         """Flag GNSS outage for smooth dead reckoning transition."""
         self.is_gnss_available = False
 
+    def _update(self, measurement, noise, observation):
+        # FilterPy keeps the sigma points from the last prediction. A second
+        # observation at the same tick must use the posterior from the first.
+        self.ukf.sigmas_f = self.ukf.points_fn.sigma_points(self.ukf.x, self.ukf.P)
+        self.ukf.update(measurement, R=noise, hx=observation)
+        self.ukf.x[2] = max(0.0, self.ukf.x[2])
+        self.ukf.x[4:6] = np.clip(self.ukf.x[4:6], [-1.0, -.08], [1.0, .08])
+
     def update_ai_velocity(self, v_ai: float, var_ai: float = 0.20):
         """Fuse AI-regressed forward velocity with learned heteroscedastic uncertainty."""
         z = np.array([max(0.0, float(v_ai))], dtype=float)
         R = np.array([[max(0.01, float(var_ai))]], dtype=float)
-        self.ukf.update(z, R=R, hx=hx_speed)
+        self._update(z, R, hx_speed)
 
     def update_zupt(self, sigma_vel: float = 0.02):
         """Apply Zero-Velocity Update when stationary."""
         z = np.array([0.0], dtype=float)
         R = np.array([[sigma_vel ** 2]], dtype=float)
-        self.ukf.update(z, R=R, hx=hx_speed)
+        self._update(z, R, hx_speed)
 
 
 class NavResilientEKF:

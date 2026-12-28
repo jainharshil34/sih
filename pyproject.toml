@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "AI-Aided Resilient GNSS/INS Navigation Engine for Smartphone & Edge Deployment (SIH26168 / ISRO)"
 authors = [{ name = "NavResilient Team", email = "engineer-a@navresilient.isro" }]
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.14"
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -17,14 +17,18 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence"
 ]
 dependencies = [
-    "numpy==1.26.4",
+    "numpy==2.2.6",
     "scipy==1.15.3",
-    "pandas==2.2.1",
-    "torch==2.7.1",
+    "pandas==2.2.3",
+    "torch==2.10.0",
     "filterpy==1.4.5",
     "networkx==3.5",
-    "matplotlib==3.8.3"
+    "matplotlib==3.10.3",
+    "safetensors>=0.5,<1"
 ]
+
+[project.scripts]
+navresilient-edge = "navresilient.cli:main"
 
 [project.optional-dependencies]
 edge = [
@@ -40,3 +44,6 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+
+[tool.setuptools.packages.find]
+include = ["navresilient", "navresilient.*"]

@@ -193,7 +193,7 @@ export default function LiveTelemetryPanel({
         <div className="flex items-center justify-between mb-4">
           <h3 className="font-['Space_Grotesk'] text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-2">
             <Activity className="w-3.5 h-3.5 text-sky-600" />
-            Live Cockpit Instrument Cluster
+            Replay Telemetry
           </h3>
           <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${currentPoint?.pothole ? 'bg-rose-100 text-rose-700 border border-rose-300 animate-pulse' : 'bg-slate-100 text-slate-600'}`}>
             {currentPoint?.pothole ? '⚡ POTHOLE SHOCK (>30 m/s²)' : 'ROAD: CLEAR'}
@@ -274,7 +274,7 @@ export default function LiveTelemetryPanel({
       <div className="flex flex-col p-5 rounded-2xl bg-white border border-slate-200 shadow-md space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="font-['Space_Grotesk'] text-xs font-bold uppercase tracking-wider text-slate-800">
-            ⚡ Live Motion &amp; Blackout Controls
+            ⚡ Simulation and Outage Controls
           </h3>
           {isRecording && (
             <span className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-mono font-bold animate-pulse">
@@ -372,7 +372,7 @@ export default function LiveTelemetryPanel({
             }`}
           >
             <Radio className="w-4 h-4" />
-            <span>{isRecording ? '⏹️ Stop Recording' : '🔴 Record Live Telemetry'}</span>
+            <span>{isRecording ? '⏹️ Stop Recording' : '🔴 Record Simulated Telemetry'}</span>
           </button>
 
           <button

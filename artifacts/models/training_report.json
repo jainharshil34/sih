@@ -1,0 +1,36 @@
+{
+  "dataset_revision": "6c8ec6fb94d87fc0cc08d37378bc89a0be239025",
+  "train_drives": [
+    "Vw10",
+    "Vta10",
+    "Vta12"
+  ],
+  "held_out_drive": "Vw12",
+  "input_sha256": {
+    "S-Vw10.csv": "3296af44b42221ad98763b31a96e1de42207530941b4a899d3f60ec003441dfe",
+    "V-Vw10.csv": "acec110be8eb7ef43784d195d1bd55e44ac13833ab258b8d7ab696e18ac6b5bd",
+    "S-Vta10.csv": "b02ea9000fc508d0acbc84137fd77c03a772f3cd58c730588299e488475a5468",
+    "S-Vta12.csv": "8fc611d1e26ae49599eba948b284679403a2dc2455e1eeb8ad5b0d33b9522427",
+    "S-Vw12.csv": "f69e0f39ab555fe954d219f87d8d552770d10f4b86ec0a8c27716ef119faff16",
+    "V-Vw12.csv": "f474667235581e514d44f371cc81039aacc6c0604669f552f127bdb8c60e370b"
+  },
+  "seed": 0,
+  "epochs": 25,
+  "velocity_train_labels": {
+    "Vw10": "paired vehicle speed",
+    "Vta10": "smartphone GNSS speed proxy",
+    "Vta12": "smartphone GNSS speed proxy"
+  },
+  "velocity_test_label": "paired vehicle speed",
+  "velocity_test_mae_mps": 4.73126745223999,
+  "velocity_test_rmse_mps": 5.569937229156494,
+  "residual_test_mae_dx_dy_dv": [
+    0.29289716482162476,
+    0.981209933757782,
+    0.4682617485523224
+  ],
+  "model_sha256": {
+    "tcn_velocity.safetensors": "829f3c0bc65872aa34bf3858af2c6a462bd9f159e00db106ea71bc86a1715335",
+    "ai_residual_net.safetensors": "f2aaad16c6c2d1d18d68409cf3093e3730d3d73c880a644162e5e655cc3e1cfc"
+  }
+}
